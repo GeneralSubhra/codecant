@@ -9,7 +9,7 @@ const GENERATED =
   /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|composer\.lock|Gemfile\.lock|Cargo\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|pdm\.lock|flake\.lock|mix\.lock|Podfile\.lock|pubspec\.lock|packages\.lock\.json|go\.sum)$|\.(min\.js|min\.css|map|snap)$/;
 
 export function git(cwd, ...args) {
-  return execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
+  return execFileSync('git', ['-c', 'core.quotePath=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
     cwd,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
@@ -34,8 +34,8 @@ export function inPlace(realRoot, name) {
   }
 }
 
-/** Split a unified diff into reviewable files and skipped ones. */
-export function parseDiff(raw) {
+/** Split a unified diff into reviewable files and skipped ones. `excluded` is a set of file names to skip. */
+export function parseDiff(raw, excluded = new Set()) {
   const files = [];
   const skipped = [];
   // With --cached, git prints this line instead of a diff for a conflicted file.
@@ -48,6 +48,7 @@ export function parseDiff(raw) {
     const name = (plus?.startsWith('b/') && plus.slice(2)) || header.match(/^diff --git a\/.+ b\/(.+)$/m)?.[1];
     const skip = (reason) => skipped.push({ path: name ?? header.split('\n', 1)[0], reason });
     if (!name) skip('unsupported file name');
+    else if (excluded.has(name)) skip('excluded');
     else if (/^(index .*|(new|deleted) file mode) 160000$/m.test(header)) skip('submodule');
     else if (plus === '/dev/null' || /^deleted file mode/m.test(header)) skip('deleted');
     else if (/^(Binary files |GIT binary patch)/m.test(header)) skip('binary');
@@ -59,11 +60,24 @@ export function parseDiff(raw) {
   return { files, skipped };
 }
 
+/** The added and context lines in one file's diff, with their new-file line numbers. */
+export function newLines(diff) {
+  const lines = [];
+  let next;
+  for (const line of diff.split('\n')) {
+    const hunk = line.match(/^@@ -\S+ \+(\d+)/);
+    if (hunk) next = Number(hunk[1]);
+    else if (next !== undefined && (line[0] === '+' || line[0] === ' ')) lines.push({ line: next++, added: line[0] === '+', text: line.slice(1) });
+  }
+  return lines;
+}
+
 /** Add untracked files to `files` as whole-file diffs, or to `skipped`. */
-function addUntracked(root, files, skipped) {
+function addUntracked(root, files, skipped, excluded) {
   for (const name of git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
     const skip = (reason) => skipped.push({ path: name, reason });
-    if (GENERATED.test(name)) skip('generated');
+    if (excluded.has(name)) skip('excluded');
+    else if (GENERATED.test(name)) skip('generated');
     else if (files.length >= MAX_FILES) skip(OVER_LIMIT);
     else if (!inPlace(root, path.dirname(name))) skip('reached through a link');
     else {
@@ -92,6 +106,17 @@ function addUntracked(root, files, skipped) {
   }
 }
 
+/**
+ * Names of the files that match any of the `--exclude` patterns, as git itself matches them.
+ * A pathspec on `git diff` would be shorter, but it turns a rename out of an excluded directory into a new file.
+ */
+function excludedFiles(root, patterns) {
+  // Without a pathspec git would list every file.
+  if (!patterns.length) return new Set();
+  const pathspecs = patterns.map((p) => `:(glob)${p}`);
+  return new Set(git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...pathspecs).split('\0'));
+}
+
 /** HEAD, or git's empty tree in a repository with no commits yet. */
 function headOrEmptyTree(root) {
   try {
@@ -107,18 +132,20 @@ function headOrEmptyTree(root) {
  *   staged:  only what is staged
  *   base:    everything since the merge-base with that branch, plus uncommitted work
  *   base and committed: only what the commits since the merge-base changed
+ * Files matching a pattern in `exclude` are skipped.
  */
-export function collectChanges(cwd, { staged = false, base, committed = false } = {}) {
+export function collectChanges(cwd, { staged = false, base, committed = false, exclude = [] } = {}) {
   const root = fs.realpathSync.native(git(cwd, 'rev-parse', '--show-toplevel').trim());
+  const excluded = excludedFiles(root, exclude);
   const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/', '-M'];
   if (staged) {
     // ponytail: tools read the working tree, so line numbers can drift if a
     // staged file also has unstaged edits. Read from the index if that matters.
-    return { root, ...parseDiff(git(root, ...diffArgs, '--cached')) };
+    return { root, ...parseDiff(git(root, ...diffArgs, '--cached'), excluded) };
   }
   const from = base === undefined ? headOrEmptyTree(root) : git(root, 'merge-base', base, 'HEAD').trim();
-  if (committed) return { root, ...parseDiff(git(root, ...diffArgs, from, 'HEAD', '--')) };
-  const parsed = parseDiff(git(root, ...diffArgs, from));
+  if (committed) return { root, ...parseDiff(git(root, ...diffArgs, from, 'HEAD', '--'), excluded) };
+  const parsed = parseDiff(git(root, ...diffArgs, from), excluded);
   const skipped = parsed.skipped;
   // The directory, not the file: git shows a changed symlink as its target path and does not follow it.
   const files = parsed.files.filter((f) => {
@@ -126,6 +153,6 @@ export function collectChanges(cwd, { staged = false, base, committed = false } 
     if (!ok) skipped.push({ path: f.path, reason: 'reached through a link' });
     return ok;
   });
-  addUntracked(root, files, skipped);
+  addUntracked(root, files, skipped, excluded);
   return { root, files, skipped };
 }

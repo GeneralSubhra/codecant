@@ -56,6 +56,56 @@ export function readFile(root, { path: p, offset = 1, limit = 2000 }, trackedOnl
   );
 }
 
+const MAX_GUIDANCE_BYTES = 32 * 1024;
+
+/** Read one guidance file, from `commit` if given; undefined when there is none. Throws the reason when it cannot be used. */
+function readGuidanceFile(root, name, commit) {
+  let size;
+  let read;
+  if (commit) {
+    const entry = attempt('unreadable', () => git(root, 'ls-tree', '-lz', commit, '--', name));
+    if (!entry) return undefined;
+    const [mode, , blob, bytes] = entry.split(/\s+/);
+    if (!mode.startsWith('100')) throw new Error('not a regular file');
+    size = Number(bytes);
+    read = () => attempt('unreadable', () => git(root, 'cat-file', 'blob', blob));
+  } else {
+    const stat = attempt('unreadable', () => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false }));
+    if (!stat) return undefined;
+    if (!inPlace(fs.realpathSync.native(root), name)) throw new Error('reached through a link');
+    const file = resolveReadable(root, name);
+    size = stat.size;
+    read = () => attempt('unreadable', () => fs.readFileSync(file, 'utf8'));
+  }
+  if (size > MAX_GUIDANCE_BYTES) throw new Error(`over ${MAX_GUIDANCE_BYTES / 1024} KB`);
+  const text = read();
+  // UTF-16, which Windows PowerShell 5.1 writes: its byte order mark is not valid UTF-8, or there are NUL bytes.
+  if (/^\ufffd\ufffd|\0/.test(text)) throw new Error('UTF-16 or binary');
+  return text;
+}
+
+/**
+ * Read the maintainers' rules and learnings from the working tree, or with `committed` from the tip of `base`.
+ * They steer the review, so a pull request must not supply them: not from its head, not from the
+ * working tree, and not from the merge-base, which its author picks by choosing where to branch.
+ */
+export function readGuidance(root, { base, committed = false } = {}) {
+  if (committed && !base) throw new Error('no base branch to read the rules from');
+  const commit = committed ? git(root, 'rev-parse', '--verify', `${base}^{commit}`).trim() : undefined;
+  const guidance = {};
+  const skipped = [];
+  for (const kind of ['rules', 'learnings']) {
+    const name = `.opencant/${kind}.md`;
+    try {
+      const text = readGuidanceFile(root, name, commit);
+      if (text?.trim()) guidance[kind] = text;
+    } catch (err) {
+      skipped.push({ path: name, reason: `${err.message}, not applied` });
+    }
+  }
+  return { guidance, skipped };
+}
+
 // Given a plain path, git opens that directory directly, and on Windows aliases
 // such as GIT~1 then get past the ignore rules. An icase pathspec makes it walk
 // down from the root instead.

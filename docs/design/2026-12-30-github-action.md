@@ -42,7 +42,7 @@ part B would also need.
 1. **Trigger.** The `pull_request` event (opened, synchronize, reopened). Never
    `pull_request_target`, which would run untrusted PR code with secrets.
 2. **Run.** `action.yml` at the repo root is a composite action: set up Node, install
-   dependencies, run `opencant --base origin/<base branch> --github`. The calling workflow
+   dependencies, run `opencant --base refs/remotes/origin/<base branch> --github`. The calling workflow
    checks the repo out with full history so the merge-base exists.
 3. **Review.** Unchanged: plan, review in batches, verify.
 4. **Post.** A new module `src/github.js`, using Node's built-in `fetch` and the job's

@@ -6,8 +6,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
 import { collectChanges, git, parseDiff } from '../src/diff.js';
-import { review, shouldFail } from '../src/review.js';
-import { grep, listFiles, makeTools, readFile } from '../src/tools.js';
+import { anthropicStage, review, shouldFail } from '../src/review.js';
+import { toSarif } from '../src/sarif.js';
+import { grep, listFiles, makeTools, readFile, readGuidance } from '../src/tools.js';
 
 /** A repository with one commit, removed when the test ends. */
 function tempRepo(t, files) {
@@ -309,9 +310,11 @@ test('review throws an expired login, recognised by name', async () => {
  * Run the CLI with a dummy key and `fetch` replaced, so nothing reaches the network.
  * `event` is the pull_request of a GitHub event; `calls` lists the GitHub requests made.
  * With `readPath`, the model first calls read_file on it, and `calls` gets the result.
+ * With `showSystem`, `calls` gets the system prompt of each model request.
+ * With `showPosts`, `calls` gets the body of each GitHub request that has one, after the request.
  * With `rejectKeyFor`, the batch holding that file gets a 401 and the others answer later.
  */
-function runCli(cwd, args, { findings = [], status = 200, event, githubStatus = 200, readPath, rejectKeyFor } = {}) {
+function runCli(cwd, args, { findings = [], status = 200, event, githubStatus = 200, readPath, rejectKeyFor, showSystem, showPosts } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencant-cli-'));
   const eventPath = path.join(dir, 'event.json');
   const log = path.join(dir, 'calls');
@@ -322,9 +325,11 @@ function runCli(cwd, args, { findings = [], status = 200, event, githubStatus = 
   globalThis.fetch = async (url, init) => {
     if (String(url).startsWith('https://api.github.com')) {
       fs.appendFileSync(${JSON.stringify(log)}, init.method + ' ' + String(url).slice(22) + '\\n');
+      if (${showPosts} && init.body) fs.appendFileSync(${JSON.stringify(log)}, init.body + '\\n');
       return Response.json([], { status: init.method === 'GET' ? 200 : ${githubStatus} });
     }
     let status = ${status};
+    if (${showSystem}) fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(JSON.parse(init.body).system) + '\\n');
     const rejected = ${JSON.stringify(rejectKeyFor)};
     if (rejected && !init.body.includes('Here is the whole change')) {
       if (init.body.includes(rejected)) status = 401;
@@ -533,4 +538,475 @@ test('readFile with trackedOnly refuses an untracked file that replaced a tracke
   write(root, { dir: 'secret\n' });
   assert.throws(() => readFile(root, { path: 'dir' }, true), /not a file/);
   assert.match(readFile(root, { path: 'a.js' }, true), /one/);
+});
+
+const RULES = '.opencant/rules.md';
+const LEARNINGS = '.opencant/learnings.md';
+
+test('readGuidance reads both files and says nothing about missing ones', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  assert.deepEqual(readGuidance(root), { guidance: {}, skipped: [] });
+  write(root, { [RULES]: 'flag eval\n', [LEARNINGS]: 'ids are trusted\n' });
+  assert.deepEqual(readGuidance(root), { guidance: { rules: 'flag eval\n', learnings: 'ids are trusted\n' }, skipped: [] });
+});
+
+test('readGuidance refuses a gitignored file', (t) => {
+  const root = tempRepo(t, { '.gitignore': RULES });
+  write(root, { [RULES]: 'hidden\n' });
+  const { guidance, skipped } = readGuidance(root);
+  assert.deepEqual(guidance, {});
+  assert.deepEqual(paths(skipped), [RULES]);
+  assert.match(skipped[0].reason, /ignored by git.*, not applied$/);
+});
+
+test('readGuidance does not follow a link out of the repository or to an ignored file', (t) => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'opencant-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  write(outside, { 'rules.md': 'outside\n' });
+  const root = tempRepo(t, { '.gitignore': 'private/\n' });
+  write(root, { 'private/rules.md': 'hidden\n' });
+  const link = path.join(root, '.opencant');
+  for (const target of [outside, path.join(root, 'private')]) {
+    // A junction on Windows, which needs no special rights; the type is ignored elsewhere.
+    fs.symlinkSync(target, link, 'junction');
+    assert.deepEqual(readGuidance(root), { guidance: {}, skipped: [{ path: RULES, reason: 'reached through a link, not applied' }] });
+    fs.unlinkSync(link);
+  }
+});
+
+test('readGuidance does not use a file over 32 KB, in the working tree or in a commit', (t) => {
+  const limit = 32 * 1024;
+  const root = tempRepo(t, { [RULES]: 'x'.repeat(limit + 1), [LEARNINGS]: 'x'.repeat(limit) });
+  for (const options of [undefined, { base: 'HEAD', committed: true }]) {
+    const { guidance, skipped } = readGuidance(root, options);
+    assert.deepEqual(Object.keys(guidance), ['learnings']);
+    assert.equal(guidance.learnings.length, limit);
+    assert.deepEqual(skipped, [{ path: RULES, reason: 'over 32 KB, not applied' }]);
+  }
+});
+
+test('readGuidance does not take the target of a committed symlink as rules', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const blob = git(root, 'hash-object', '-w', 'a.js').trim();
+  git(root, 'update-index', '--add', '--cacheinfo', `120000,${blob},${RULES}`);
+  git(root, 'commit', '-m', 'link');
+  assert.deepEqual(readGuidance(root, { base: 'HEAD', committed: true }), { guidance: {}, skipped: [{ path: RULES, reason: 'not a regular file, not applied' }] });
+});
+
+test('readGuidance does not use a UTF-16 or binary file', (t) => {
+  const utf16 = (text) => Buffer.from('\ufeff' + text, 'utf16le');
+  // The second has no NUL byte, only the byte order mark, and the third is big-endian.
+  for (const bytes of [utf16('flag eval\r\n'), utf16('\u89c4\u5219'), utf16('flag eval').swap16()]) {
+    const root = tempRepo(t, { [RULES]: bytes });
+    for (const options of [undefined, { base: 'HEAD', committed: true }]) {
+      assert.deepEqual(readGuidance(root, options), { guidance: {}, skipped: [{ path: RULES, reason: 'UTF-16 or binary, not applied' }] });
+    }
+  }
+});
+
+test('readGuidance with committed never falls back to the working tree', (t) => {
+  const root = tempRepo(t, { [RULES]: 'WORKTREE-RULES\n' });
+  for (const base of [undefined, '', 'gone']) assert.throws(() => readGuidance(root, { base, committed: true }), String(base));
+});
+
+test('an oversized rules file is reported and the review still runs', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n', [RULES]: 'x'.repeat(33 * 1024) });
+  write(root, { 'a.js': 'two\n' });
+  const { exit, stdout, stderr } = runCli(root, []);
+  assert.equal(exit, 0);
+  assert.match(stdout, /0 finding\(s\) in 1 file/);
+  assert.match(stderr, /^skipped \.opencant\/rules\.md: over 32 KB, not applied$/m);
+});
+
+test('rules and learnings reach the plan, review and verify stages in a delimited block', async (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const run = async (guidance) => {
+    const systems = [];
+    const { stage: answer } = fakeStage({ generate: () => [finding('1.js')] });
+    const toolRunner = async ({ system, messages, output_config }) => {
+      systems.push(system);
+      const json = await answer(messages[0].content, output_config.format.schema);
+      return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(json) }] };
+    };
+    const client = { beta: { messages: { toolRunner } } };
+    const { errors } = await review(SIX, anthropicStage({ model: 'm', effort: 'low', root, client, guidance }));
+    assert.deepEqual(errors, []);
+    return systems;
+  };
+  // The plan, two batches, and one verification: only the first batch holds 1.js.
+  const systems = await run({ rules: 'FLAG-EVAL', learnings: 'IDS-ARE-TRUSTED' });
+  assert.equal(systems.length, 4);
+  for (const system of systems) {
+    const block = system.match(/\n<(maintainer-guidance-[0-9a-f-]{36})>\n([^]*)\n<\/\1>$/)?.[2];
+    assert.ok(block?.includes('FLAG-EVAL') && block.includes('IDS-ARE-TRUSTED'), system);
+  }
+  for (const system of await run(undefined)) assert.doesNotMatch(system, /guidance/);
+});
+
+/** The system prompts the CLI sends when it reviews HEAD as a pull request, and what it prints. */
+function runForSystem(root, args) {
+  const event = { number: 7, head: { sha: git(root, 'rev-parse', 'HEAD').trim(), repo: { full_name: 'o/r' } } };
+  const { calls, stdout } = runCli(root, args, { event, showSystem: true });
+  return { system: calls.filter((c) => c.startsWith('"')).join('\n'), stdout };
+}
+const commitAll = (root, files) => {
+  write(root, files);
+  git(root, 'add', '.');
+  git(root, 'commit', '-m', 'change');
+};
+
+test('--github takes the rules from the tip of the base branch, not from the pull request', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n', [RULES]: 'OLD-RULES\n' });
+  git(root, 'checkout', '-b', 'base');
+  git(root, 'branch', 'change');
+  commitAll(root, { [RULES]: 'BASE-RULES\n' });
+  git(root, 'checkout', 'change');
+  commitAll(root, { 'a.js': 'two\n', [RULES]: 'HEAD-RULES\n', [LEARNINGS]: 'HEAD-LEARNINGS\n' });
+  write(root, { [RULES]: 'WORKTREE-RULES\n' });
+
+  const github = runForSystem(root, GITHUB_ARGS).system;
+  assert.match(github, /BASE-RULES/);
+  assert.doesNotMatch(github, /OLD-|HEAD-|WORKTREE-/);
+  const local = runForSystem(root, ['--base', 'base']).system;
+  assert.match(local, /WORKTREE-RULES[^]*HEAD-LEARNINGS/);
+  assert.doesNotMatch(local, /BASE-RULES/);
+});
+
+test('a tag named like the base branch does not change what the Action reviews', (t) => {
+  const action = fs.readFileSync(path.resolve(import.meta.dirname, '../action.yml'), 'utf8');
+  const base = action.match(/--base "(.+?)"/)[1].replace('$BASE_REF', 'main');
+  const root = tempRepo(t, { 'a.js': 'one\n', [RULES]: 'BASE-RULES\n' });
+  git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  commitAll(root, { [RULES]: 'HEAD-RULES\n' });
+  git(root, 'tag', 'origin/main');
+  commitAll(root, { 'a.js': 'two\n' });
+  const { system, stdout } = runForSystem(root, ['--base', base, '--github']);
+  assert.match(system, /BASE-RULES/);
+  assert.doesNotMatch(system, /HEAD-RULES/);
+  assert.match(stdout, /^Reviewing \.opencant\/rules\.md, a\.js$/m);
+});
+
+test('exclude removes matching files before the file limit, in every mode', (t) => {
+  const root = tempRepo(t, { 'z.js': 'one\n' });
+  git(root, 'branch', 'base');
+  const vendored = Array.from({ length: 50 }, (_, i) => `gen/deep/${i}.js`);
+  write(root, { 'z.js': 'two\n', ...Object.fromEntries(vendored.map((name) => [name, 'x\n'])) });
+  const exclude = ['gen/**'];
+  const check = (options) => {
+    const { files, skipped } = collectChanges(root, { ...options, exclude });
+    assert.deepEqual(paths(files), ['z.js']);
+    assert.deepEqual(paths(skipped), [...vendored].sort());
+    assert.ok(skipped.every((s) => s.reason === 'excluded'));
+  };
+  check({});
+  git(root, 'add', '.');
+  check({});
+  check({ staged: true });
+  git(root, 'commit', '-m', 'change');
+  check({ base: 'base' });
+  check({ base: 'base', committed: true });
+});
+
+test('exclude patterns are git glob pathspecs from the repository root', (t) => {
+  const names = ['a.js', 'lib/a.js', 'lib/sub/a.js', 'lib/b.ts', 'A.JS.txt'];
+  const root = tempRepo(t, { 'x.md': 'x\n' });
+  write(root, Object.fromEntries(names.map((name) => [name, 'x\n'])));
+  const excluded = (...exclude) => paths(collectChanges(root, { exclude }).skipped);
+  for (const tracked of [false, true]) {
+    if (tracked) git(root, 'add', '.');
+    assert.deepEqual(excluded('*.js'), ['a.js']);
+    assert.deepEqual(excluded('**/*.js'), ['a.js', 'lib/a.js', 'lib/sub/a.js']);
+    assert.deepEqual(excluded('lib/*'), ['lib/a.js', 'lib/b.ts']);
+    assert.deepEqual(excluded('lib'), ['lib/a.js', 'lib/b.ts', 'lib/sub/a.js']);
+    assert.deepEqual(excluded('lib/sub/', 'a.js'), ['a.js', 'lib/sub/a.js']);
+    assert.deepEqual(excluded('none/**'), []);
+  }
+});
+
+test('a rename out of an excluded directory is still reviewed as a rename', (t) => {
+  const root = tempRepo(t, { 'gen/a.js': 'one\ntwo\nthree\nfour\n' });
+  git(root, 'mv', 'gen/a.js', 'a.js');
+  write(root, { 'a.js': 'one\ntwo\nthree\n4\n' });
+  const { files, skipped } = collectChanges(root, { exclude: ['gen'] });
+  assert.deepEqual(paths(files), ['a.js']);
+  assert.match(files[0].diff, /^rename from gen\/a\.js$/m);
+  assert.deepEqual(skipped, []);
+});
+
+test('security-only drops other findings whatever the model returns', async () => {
+  const security = { ...finding('1.js', 'minor'), category: 'security' };
+  const prompts = [];
+  const { stage, calls } = fakeStage({
+    generate: (prompt) => {
+      prompts.push(prompt);
+      return ['bug', 'performance', 'quality'].map((category) => ({ ...finding('1.js', 'critical'), category })).concat(security);
+    },
+  });
+  const { findings } = await review([file('1.js')], stage, undefined, { securityOnly: true });
+  assert.deepEqual(findings, [security]);
+  assert.match(prompts[0], /Report only security problems/);
+  assert.equal((await review([file('1.js')], stage)).findings.length, 4);
+  assert.doesNotMatch(prompts[1], /only security/);
+  assert.equal(calls.verify, 2);
+});
+
+test('the CLI applies --security-only and --exclude', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n', 'b.js': 'one\n', 'c.js': 'one\n' });
+  write(root, { 'a.js': 'two\n', 'b.js': 'two\n', 'c.js': 'two\n' });
+  const findings = [finding('a.js', 'critical'), { ...finding('a.js', 'minor'), category: 'security' }];
+  const { exit, stdout, stderr } = runCli(root, ['--json', '--security-only', '--exclude', 'b.js', '--exclude=c.*'], { findings });
+  assert.equal(exit, 0);
+  assert.deepEqual(JSON.parse(stdout), {
+    findings: [findings[1]],
+    skipped: [{ path: 'b.js', reason: 'excluded' }, { path: 'c.js', reason: 'excluded' }],
+    errors: [],
+  });
+  assert.match(stderr, /^Security-only review: other problems are not reported\.$/m);
+  assert.doesNotMatch(runCli(root, []).stderr, /Security-only/);
+});
+
+test('the CLI rejects malformed --exclude and --security-only', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  for (const [args, message] of [
+    [['--exclude', ''], /--exclude needs a pattern/],
+    [['--exclude', 'a.js', '--exclude= '], /--exclude needs a pattern/],
+    [['--exclude'], /--exclude/],
+    [['--exclude', '../x'], /outside repository/],
+    [['--security-only=yes'], /--security-only/],
+  ]) {
+    const { exit, stdout, stderr } = runCli(root, args);
+    assert.equal(exit, 2, args.join(' '));
+    assert.equal(stdout, '');
+    assert.match(stderr, /^opencant: .*\n$/);
+    assert.match(stderr, message);
+  }
+});
+
+test('the CLI tells the pull request summary that the review was security-only', (t) => {
+  const { root, event } = pullRequest(t);
+  assert.match(runCli(root, [...GITHUB_ARGS, '--security-only'], { event, showPosts: true }).calls.at(-1), /Security-only review/);
+  assert.doesNotMatch(runCli(root, GITHUB_ARGS, { event, showPosts: true }).calls.at(-1), /Security-only/);
+});
+
+// Joined at runtime so that no secret-shaped string sits in this file.
+const SECRET = 'gh' + 'p_' + 'a'.repeat(36);
+const REDACTED = 'ghp_…(40)';
+const withSecret = (name, body = `@@ -1,2 +1,3 @@\n one\n-two\n+2\n+key = "${SECRET}"\n`) => ({ path: name, diff: section(name, body) });
+
+test('review reports a secret on an added line, at its line in the new file', async () => {
+  const { stage, calls } = fakeStage({});
+  const { findings, errors } = await review([file('1.js'), withSecret('2.js')], stage);
+  assert.deepEqual(errors, []);
+  assert.equal(findings.length, 1);
+  const [{ body, ...rest }] = findings;
+  assert.deepEqual(rest, { file: '2.js', line: 3, severity: 'critical', category: 'security', title: 'GitHub token' });
+  for (const part of [REDACTED, 'Remove it from the code', 'If it was ever committed or pushed, revoke and rotate it', 'opencant:allow-secret', '--exclude']) assert.ok(body.includes(part), part);
+  assert.ok(!body.includes(SECRET));
+  assert.equal(calls.verify, 0);
+});
+
+test('a secret after a blank line has the right line number whatever diff.suppressBlankEmpty says', async (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n\nthree\n' });
+  git(root, 'config', 'diff.suppressBlankEmpty', 'true');
+  write(root, { 'a.js': `one\n\nthree\n${SECRET}\n` });
+  const { findings } = await review(collectChanges(root).files, fakeStage({}).stage);
+  assert.deepEqual(findings.map((f) => f.line), [4]);
+});
+
+test('review ignores secrets on removed, context and allow-marked lines', async () => {
+  const body = `@@ -1,2 +1,2 @@\n ${SECRET}\n-${SECRET}\n+${SECRET} // opencant:allow-secret\n`;
+  assert.deepEqual((await review([withSecret('1.js', body)], fakeStage({}).stage)).findings, []);
+});
+
+test('review keeps one security finding per secret and redacts what the model quotes', async () => {
+  const at = (line, category) => ({ ...finding('1.js', 'major', `leak ${SECRET}`), line, category, body: `_${SECRET}_` });
+  const { stage } = fakeStage({ generate: () => [at(3, 'security'), at(3, 'bug'), at(2, 'security')] });
+  const { findings } = await review([withSecret('1.js')], stage);
+  assert.deepEqual(findings.map((f) => [f.line, f.category, f.title]), [
+    [3, 'security', 'GitHub token'],
+    [2, 'security', `leak ${REDACTED}`],
+    [3, 'bug', `leak ${REDACTED}`],
+  ]);
+  assert.ok(!JSON.stringify(findings).includes(SECRET));
+});
+
+test('review reports secrets when the model stage throws, and redacts the error', async () => {
+  const { findings, errors } = await review([withSecret('1.js')], async () => {
+    throw new Error(`bad answer: ${SECRET}`);
+  });
+  assert.deepEqual(findings.map((f) => f.title), ['GitHub token']);
+  assert.deepEqual(errors, [`review failed for 1.js: bad answer: ${REDACTED}`]);
+});
+
+test('the CLI never prints or posts a secret, even one the model quotes', (t) => {
+  const { root, event } = pullRequest(t);
+  commitAll(root, { 'a.js': `x\n${SECRET}\n` });
+  event.head.sha = git(root, 'rev-parse', 'HEAD').trim();
+  const findings = ['major', 'minor'].map((severity) => ({ ...finding('a.js', severity, SECRET), body: SECRET }));
+  const github = runCli(root, GITHUB_ARGS, { event, findings, showPosts: true });
+  const json = runCli(root, ['--base', 'base', '--json'], { findings });
+  for (const { exit, stdout, stderr, calls } of [github, json, runCli(root, ['--base', 'base'], { findings })]) {
+    assert.equal(exit, 1);
+    assert.ok(stdout.includes(REDACTED));
+    assert.ok(![stdout, stderr, ...calls].join('\n').includes(SECRET));
+  }
+  assert.equal(JSON.parse(json.stdout).findings.length, 3);
+  const [comments, summary] = github.calls.filter((c) => c.startsWith('{')).map((c) => JSON.parse(c));
+  assert.deepEqual(comments.comments.map((c) => c.line), [2, 1]);
+  assert.ok(comments.comments[0].body.includes(REDACTED));
+  assert.match(summary.body, /Risk: High/);
+});
+
+test('the CLI reports secrets when it is not signed in', (t) => {
+  const { root, event } = pullRequest(t);
+  commitAll(root, { 'a.js': SECRET });
+  event.head.sha = git(root, 'rev-parse', 'HEAD').trim();
+  const local = runCli(root, ['--base', 'base', '--json'], { status: 401 });
+  assert.equal(local.exit, 1);
+  const { findings, errors } = JSON.parse(local.stdout);
+  assert.deepEqual(findings.map((f) => f.title), ['GitHub token']);
+  assert.match(errors[0], /^Not signed in/);
+  assert.match(local.stderr, /^error: Not signed in/m);
+  const github = runCli(root, GITHUB_ARGS, { event, status: 401 });
+  assert.equal(github.exit, 1);
+  assert.equal(github.calls.filter((c) => c.startsWith('POST')).length, 2);
+});
+
+test('--secrets-only never calls the model, and honors --exclude, --staged and --base', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const run = (...args) => {
+    // A model request would show up in `calls`, and its finding in the output.
+    const result = runCli(root, ['--secrets-only', ...args], { findings: [finding('a.js', 'critical')], showSystem: true });
+    assert.deepEqual(result.calls, []);
+    assert.match(result.stderr, /^Secrets scan only/m);
+    return result;
+  };
+  write(root, { 'a.js': 'two\n' });
+  assert.equal(run().exit, 0);
+  write(root, { 'a.js': `two\n${SECRET}\n` });
+  const found = run();
+  assert.equal(found.exit, 1);
+  assert.match(found.stdout, /^a\.js:2  CRITICAL  security  GitHub token\n/);
+  assert.deepEqual(JSON.parse(run('--json').stdout).findings.map((f) => [f.file, f.line]), [['a.js', 2]]);
+  assert.equal(run('--exclude', 'a.js').exit, 0);
+  assert.equal(run('--staged').exit, 0);
+  git(root, 'add', '.');
+  assert.equal(run('--staged').exit, 1);
+  git(root, 'commit', '-m', 'change');
+  assert.equal(run().exit, 0);
+  assert.equal(run('--base', 'HEAD~1').exit, 1);
+});
+
+test('--secrets-only with --github is a usage error', (t) => {
+  const { root, event } = pullRequest(t);
+  const { exit, stdout, stderr, calls } = runCli(root, [...GITHUB_ARGS, '--secrets-only'], { event });
+  assert.equal(exit, 2);
+  assert.equal(stdout, '');
+  assert.match(stderr, /^opencant: .*--secrets-only and --github.*\n$/);
+  assert.deepEqual(calls, []);
+});
+
+test('toSarif maps findings to rules, levels and locations', () => {
+  const { version } = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../package.json'), 'utf8'));
+  const log = toSarif([
+    { ...finding('a.js', 'critical', 'Leak'), category: 'security', line: 4 },
+    { ...finding('src/my dir/c#.js'), line: 2 },
+    { ...finding('b.js', 'minor'), line: 0 },
+  ]);
+  assert.equal(log.version, '2.1.0');
+  assert.match(log.$schema, /sarif.*2\.1\.0/);
+  assert.equal(log.runs.length, 1);
+  const [{ tool, results }] = log.runs;
+  assert.deepEqual([tool.driver.name, tool.driver.version], ['OpenCAnt', version]);
+  assert.deepEqual(tool.driver.rules.map((r) => r.id), ['opencant/security', 'opencant/bug']);
+  const result = (ruleId, level, text, uri, startLine) => ({
+    ruleId, level, message: { text }, locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine } } }],
+  });
+  assert.deepEqual(results, [
+    result('opencant/security', 'error', 'Leak\n\nb', 'a.js', 4),
+    result('opencant/bug', 'warning', 'bug\n\nb', 'src/my%20dir/c%23.js', 2),
+    // SARIF does not allow a line below 1.
+    result('opencant/bug', 'note', 'bug\n\nb', 'b.js', 1),
+  ]);
+});
+
+const readSarif = (root) => JSON.parse(fs.readFileSync(path.join(root, 'out.sarif'), 'utf8')).runs[0];
+
+test('--sarif writes a file next to the normal output, also with no findings', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const args = ['--json', '--exclude', 'out.sarif'];
+  runCli(root, args);
+  assert.ok(!fs.existsSync(path.join(root, 'out.sarif')));
+  assert.equal(runCli(root, [...args, '--sarif', 'out.sarif']).exit, 0);
+  assert.deepEqual([readSarif(root).results, readSarif(root).tool.driver.rules], [[], []]);
+
+  write(root, { 'a.js': 'two\n' });
+  const findings = [finding('a.js', 'critical'), { ...finding('a.js'), category: 'security' }];
+  const { exit, stdout } = runCli(root, [...args, '--security-only', '--sarif', 'out.sarif'], { findings });
+  assert.equal(exit, 0);
+  assert.deepEqual(JSON.parse(stdout).findings, [findings[1]]);
+  assert.deepEqual(readSarif(root).results.map((r) => r.ruleId), ['opencant/security']);
+});
+
+test('--sarif keeps secrets out of the file, and writes it when posting fails', (t) => {
+  const { root, event } = pullRequest(t);
+  commitAll(root, { 'a.js': `x\n${SECRET}\n` });
+  event.head.sha = git(root, 'rev-parse', 'HEAD').trim();
+  const findings = [{ ...finding('a.js', 'major', SECRET), body: SECRET }];
+  for (const [options, exit, count] of [[{ findings }, 1, 2], [{ findings, githubStatus: 403 }, 2, 2]]) {
+    fs.rmSync(path.join(root, 'out.sarif'), { force: true });
+    assert.equal(runCli(root, [...GITHUB_ARGS, '--sarif', 'out.sarif'], { event, ...options }).exit, exit);
+    const run = readSarif(root);
+    assert.equal(run.results.length, count);
+    assert.ok(JSON.stringify(run).includes(REDACTED));
+    assert.ok(!JSON.stringify(run).includes(SECRET));
+  }
+});
+
+test('--secrets-only --sarif writes the redacted secret', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  write(root, { 'a.js': `one\n${SECRET}\n` });
+  assert.equal(runCli(root, ['--secrets-only', '--sarif', 'out.sarif']).exit, 1);
+  const { results } = readSarif(root);
+  assert.deepEqual(results.map((r) => [r.ruleId, r.level, r.locations[0].physicalLocation.region.startLine]), [['opencant/security', 'error', 2]]);
+  assert.ok(results[0].message.text.includes(REDACTED));
+  assert.ok(!JSON.stringify(results).includes(SECRET));
+});
+
+test('--sarif leaves the file alone when part of the review failed', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const args = ['--exclude', 'out.sarif', '--sarif', 'out.sarif'];
+  // A 403 fails the batch, a 401 the whole model stage. Without a secret, both exit 2.
+  for (const [text, status, exit] of [[SECRET, 403, 1], [SECRET, 401, 1], ['two', 403, 2], ['two', 401, 2]]) {
+    write(root, { 'a.js': `${text}\n` });
+    fs.rmSync(path.join(root, 'out.sarif'), { force: true });
+    const result = runCli(root, args, { status });
+    assert.equal(result.exit, exit);
+    assert.match(result.stderr, /^The SARIF file was not written, because part of the review failed\.$/m);
+    if (text === SECRET) assert.match(result.stdout, /^a\.js:1  CRITICAL  security  GitHub token$/m);
+    assert.ok(!fs.existsSync(path.join(root, 'out.sarif')));
+    write(root, { 'out.sarif': 'old' });
+    assert.equal(runCli(root, args, { status }).exit, exit);
+    assert.equal(fs.readFileSync(path.join(root, 'out.sarif'), 'utf8'), 'old');
+  }
+});
+
+test('an unwritable --sarif path exits 2, with the findings still printed and posted', (t) => {
+  const { root, event } = pullRequest(t);
+  const { exit, stdout, calls } = runCli(root, [...GITHUB_ARGS, '--sarif', 'missing/out.sarif'], { event, findings: [finding('a.js', 'critical')] });
+  assert.equal(exit, 2);
+  assert.match(stdout, /^a\.js:1  CRITICAL  bug  bug$/m);
+  assert.match(stdout, /^opencant: cannot write the SARIF file: ENOENT/m);
+  assert.equal(calls.filter((c) => c.startsWith('POST')).length, 2);
+});
+
+test('the CLI rejects --sarif without a path, and writes no file when it cannot run', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  for (const args of [['--sarif'], ['--sarif', ''], ['--sarif='], ['--sarif', 'out.sarif', '--effort', 'x']]) {
+    const { exit, stdout, stderr } = runCli(root, args);
+    assert.equal(exit, 2, args.join(' '));
+    assert.equal(stdout, '');
+    assert.match(stderr, args.length > 2 ? /^opencant: --effort/ : /^opencant: .*--sarif.*\n$/);
+  }
+  assert.ok(!fs.existsSync(path.join(root, 'out.sarif')));
 });

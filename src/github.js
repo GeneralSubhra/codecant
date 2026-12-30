@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { SEVERITIES } from './review.js';
+import { newLines } from './diff.js';
+import { SECURITY_ONLY_NOTICE, SEVERITIES } from './review.js';
 
 export const SUMMARY_MARKER = '<!-- opencant-summary -->';
 
@@ -14,16 +15,7 @@ const disarm = (s) => s.replaceAll('@', '@\u200b').replaceAll('<!--', '<\u200b!-
 const code = (s) => `\`${disarm(s).replaceAll('`', "'")}\``;
 
 /** New-file line numbers of the added and context lines in one file's diff. */
-export function commentableLines(diff) {
-  const lines = new Set();
-  let next;
-  for (const line of diff.split('\n')) {
-    const hunk = line.match(/^@@ -\S+ \+(\d+)/);
-    if (hunk) next = Number(hunk[1]);
-    else if (next !== undefined && (line[0] === '+' || line[0] === ' ')) lines.add(next++);
-  }
-  return lines;
-}
+export const commentableLines = (diff) => new Set(newLines(diff).map(({ line }) => line));
 
 /** Identifies a finding across runs. The title is left out because the model words it differently each time. */
 export function findingMarker({ file, line, category }) {
@@ -50,7 +42,7 @@ export const inlineBody = (f) =>
 
 const fullText = (f) => `**${capital(f.severity)} · ${f.category}** ${code(`${f.file}:${f.line}`)} ${disarm(f.title)}\n\n${disarm(f.body)}`;
 
-export function summaryBody({ files, findings, inline, skipped, errors, sha, commentOn }) {
+export function summaryBody({ files, findings, inline, skipped, errors, sha, commentOn, securityOnly }) {
   const posted = new Set(inline.map(findingMarker));
   // Findings below the threshold are never inline, but can share a marker with one that is.
   const rest = findings.filter((f) => !atLeast(f, commentOn) || !posted.has(findingMarker(f)));
@@ -59,6 +51,7 @@ export function summaryBody({ files, findings, inline, skipped, errors, sha, com
   const commit = `commit \`${sha.slice(0, 7)}\``;
 
   const parts = [SUMMARY_MARKER, '## OpenCAnt review'];
+  if (securityOnly) parts.push(SECURITY_ONLY_NOTICE);
   if (!files.length) parts.push(`Nothing was reviewed. · ${commit}`);
   else if (!findings.length && errors.length) parts.push(`The review is incomplete. · ${commit}`);
   else parts.push(`**Risk: ${riskLevel(findings)}** · ${plural(inline.length)} posted inline · ${commit}`);
@@ -98,7 +91,7 @@ export function readContext(env = process.env) {
 const ownComments = (comments) => comments.filter((c) => c.user?.login === 'github-actions[bot]');
 
 /** Post new findings as one review, then create or update the summary comment. */
-export async function postReview({ ctx, files, findings, skipped, errors, commentOn, fetch = globalThis.fetch }) {
+export async function postReview({ ctx, files, findings, skipped, errors, commentOn, securityOnly, fetch = globalThis.fetch }) {
   const api = async (method, path, body) => {
     let response;
     try {
@@ -150,6 +143,7 @@ export async function postReview({ ctx, files, findings, skipped, errors, commen
     errors: failure ? [...errors, failure.message] : errors,
     sha: ctx.sha,
     commentOn,
+    securityOnly,
   });
   try {
     const comments = ownComments(await api('GET', `/repos/${ctx.repo}/issues/${ctx.pr}/comments?per_page=100`));

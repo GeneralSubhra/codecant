@@ -19,15 +19,47 @@ inputs:
   comment-on:
     description: Comment inline at this severity or above (critical, major or minor)
     default: major
+  exclude:
+    description: Do not review files matching these git glob pathspecs, one per line
+    default: ''
+  security-only:
+    description: Report only security findings (true or false)
+    default: 'false'
+  sarif-file:
+    description: Also write the findings to this file as SARIF 2.1.0. Nothing may exist at this path yet.
+    default: ''
+outputs:
+  sarif-written:
+    description: true when this run wrote sarif-file, otherwise not set
+    value: ${{ steps.review.outputs.sarif-written }}
 runs:
   using: composite
   steps:
     - run: npm ci --omit=dev
       shell: bash
       working-directory: ${{ github.action_path }}
-    - run: >-
-        node "$GITHUB_ACTION_PATH/src/cli.js" --base "origin/$BASE_REF" --github
-        --model "$MODEL" --effort "$EFFORT" --fail-on "$FAIL_ON" --comment-on "$COMMENT_ON"
+    - id: review
+      run: |
+        # A file that is already there, such as one committed by the pull request, must not pass for the result of this run.
+        if [ -n "$SARIF_FILE" ] && { [ -e "$SARIF_FILE" ] || [ -L "$SARIF_FILE" ]; }; then
+          echo "opencant: something already exists at the sarif-file path" >&2
+          exit 2
+        fi
+        args=()
+        while read -r pattern; do
+          if [ -n "$pattern" ]; then args+=("--exclude=$pattern"); fi
+        done <<< "${EXCLUDE//$'\r'/}"
+        case "$SECURITY_ONLY" in
+          true) args+=(--security-only) ;;
+          false) ;;
+          *) echo "opencant: security-only must be true or false" >&2; exit 2 ;;
+        esac
+        if [ -n "$SARIF_FILE" ]; then args+=("--sarif=$SARIF_FILE"); fi
+        code=0
+        node "$GITHUB_ACTION_PATH/src/cli.js" --base "refs/remotes/origin/$BASE_REF" --github \
+          --model "$MODEL" --effort "$EFFORT" --fail-on "$FAIL_ON" --comment-on "$COMMENT_ON" "${args[@]}" || code=$?
+        if [ -n "$SARIF_FILE" ] && [ -f "$SARIF_FILE" ]; then echo "sarif-written=true" >> "$GITHUB_OUTPUT"; fi
+        exit "$code"
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
@@ -37,3 +69,6 @@ runs:
         EFFORT: ${{ inputs.effort }}
         FAIL_ON: ${{ inputs.fail-on }}
         COMMENT_ON: ${{ inputs.comment-on }}
+        EXCLUDE: ${{ inputs.exclude }}
+        SECURITY_ONLY: ${{ inputs.security-only }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
