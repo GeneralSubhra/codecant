@@ -14,6 +14,7 @@ import {
   splitFindings,
   summaryBody,
 } from '../src/github.js';
+import { secretFindings } from '../src/review.js';
 
 const DIFF = `diff --git a/a.js b/a.js
 --- a/a.js
@@ -51,6 +52,9 @@ test('findingMarker is stable across rewording and changes with the line', () =>
   assert.equal(findingMarker(f({ title: 'x' })), findingMarker(f({ title: 'y' })));
   assert.notEqual(findingMarker(f({ line: 2 })), findingMarker(f({ line: 3 })));
   assert.match(findingMarker(f()), /^<!-- opencant:[0-9a-f]{16} -->$/);
+});
+test('findingMarker of a finding without a fingerprint never changes, so comments already posted are recognised', () => {
+  assert.equal(findingMarker(f({ file: 'config.js', line: 10, category: 'security' })), '<!-- opencant:c1e1c77765f1bd20 -->');
 });
 test('comment text cannot mention anyone', () => {
   const body = inlineBody(f({ title: 'ask @alice', body: 'cc @org/team' }));
@@ -129,6 +133,47 @@ test('postReview does not repeat a finding that is already posted', async () => 
   const { fetch, calls } = fakeFetch({ [`GET ${COMMENTS}`]: { json: [{ id: 1, user: BOT, body: `old words\n\n${findingMarker(f())}` }] } });
   assert.deepEqual(await postReview({ ...input, fetch }), { posted: 0, alreadyPosted: 1 });
   assert.ok(!calls.some((c) => c.path === REVIEWS));
+});
+
+// Joined at runtime so that no secret-shaped string sits in this file.
+const [SECRET, OTHER_SECRET] = ['a', 'b'].map((c) => 'gh' + 'p_' + c.repeat(36));
+/** Post the secrets on config.js:10, where the bot already commented `existing`. */
+async function postSecrets(line, existing, answers) {
+  const files = [{ path: 'config.js', diff: `@@ -9,0 +10 @@\n+${line}\n` }];
+  const { fetch, calls } = fakeFetch({ [`GET ${COMMENTS}`]: { json: existing.map((body, id) => ({ id, user: BOT, body })) }, ...answers });
+  const result = await postReview({ ...input, files, findings: secretFindings(files), fetch }).catch((err) => err.message);
+  const comments = calls.find((c) => c.path === REVIEWS)?.body.comments.map((c) => c.body) ?? [];
+  assert.ok(![SECRET, OTHER_SECRET].some((secret) => JSON.stringify(calls).includes(secret)));
+  return { result, comments, summary: calls.at(-1).body.body };
+}
+
+test('postReview posts a new secret on a line that has a model security comment', async () => {
+  const { result, comments, summary } = await postSecrets(SECRET, [inlineBody(f({ file: 'config.js', line: 10, category: 'security' }))]);
+  assert.deepEqual(result, { posted: 1, alreadyPosted: 0 });
+  assert.equal(comments.length, 1);
+  assert.match(summary, /1 finding posted inline/);
+});
+
+test('postReview does not repeat a secret, but posts a different one on the same line', async () => {
+  const { comments } = await postSecrets(SECRET, []);
+  const same = await postSecrets(SECRET, comments);
+  assert.deepEqual([same.result, same.comments], [{ posted: 0, alreadyPosted: 1 }, []]);
+  assert.match(same.summary, /1 finding posted inline/);
+  const other = await postSecrets(OTHER_SECRET, comments);
+  assert.deepEqual([other.result, other.comments.length], [{ posted: 1, alreadyPosted: 0 }, 1]);
+  assert.match(other.summary, /1 finding posted inline/);
+});
+
+test('postReview gives two secrets on one line their own comments', async () => {
+  const both = `${SECRET} ${OTHER_SECRET}`;
+  const { result, comments, summary } = await postSecrets(both, []);
+  assert.deepEqual(result, { posted: 2, alreadyPosted: 0 });
+  assert.equal(new Set(comments.map((body) => body.split('\n').at(-1))).size, 2);
+  assert.match(summary, /2 findings posted inline/);
+  // One is already posted and GitHub rejects the other, so the summary carries that one.
+  const rejected = await postSecrets(both, [comments[0]], { [`POST ${REVIEWS}`]: { status: 422 } });
+  assert.match(rejected.result, /422/);
+  assert.match(rejected.summary, /1 finding posted inline[^]*Could not be posted inline:/);
 });
 
 test('postReview edits the existing summary', async () => {

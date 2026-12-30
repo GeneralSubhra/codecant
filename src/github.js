@@ -17,9 +17,13 @@ const code = (s) => `\`${disarm(s).replaceAll('`', "'")}\``;
 /** New-file line numbers of the added and context lines in one file's diff. */
 export const commentableLines = (diff) => new Set(newLines(diff).map(({ line }) => line));
 
-/** Identifies a finding across runs. The title is left out because the model words it differently each time. */
-export function findingMarker({ file, line, category }) {
-  const hash = createHash('sha256').update(`${file}\n${line}\n${category}`).digest('hex').slice(0, 16);
+/**
+ * Identifies a finding across runs. The title is left out because the model words it differently each time.
+ * A secret has a fingerprint, so that another finding on its line does not pass for it.
+ */
+export function findingMarker({ file, line, category, fingerprint }) {
+  const key = [file, line, category, ...(fingerprint ? [fingerprint] : [])].join('\n');
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
   return `<!-- opencant:${hash} -->`;
 }
 
