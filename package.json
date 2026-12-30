@@ -10,7 +10,7 @@
     "src"
   ],
   "scripts": {
-    "test": "node --test test/opencant.test.js test/github.test.js"
+    "test": "node --test test/opencant.test.js test/github.test.js test/secrets.test.js"
   },
   "engines": {
     "node": ">=20"
