@@ -1,0 +1,39 @@
+name: OpenCAnt
+description: Review a pull request with a Claude model and post the findings as comments
+inputs:
+  anthropic-api-key:
+    description: Anthropic API key
+    required: true
+  github-token:
+    description: Token used to post comments. Needs pull-requests write permission.
+    default: ${{ github.token }}
+  model:
+    description: Claude model
+    default: claude-opus-5-6
+  effort:
+    description: low, medium, high, xhigh or max
+    default: medium
+  fail-on:
+    description: Fail the check at this severity or above (critical, major or minor)
+    default: critical
+  comment-on:
+    description: Comment inline at this severity or above (critical, major or minor)
+    default: major
+runs:
+  using: composite
+  steps:
+    - run: npm ci --omit=dev
+      shell: bash
+      working-directory: ${{ github.action_path }}
+    - run: >-
+        node "$GITHUB_ACTION_PATH/src/cli.js" --base "origin/$BASE_REF" --github
+        --model "$MODEL" --effort "$EFFORT" --fail-on "$FAIL_ON" --comment-on "$COMMENT_ON"
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        BASE_REF: ${{ github.base_ref }}
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        COMMENT_ON: ${{ inputs.comment-on }}

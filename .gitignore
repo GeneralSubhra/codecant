@@ -1,0 +1,4 @@
+node_modules/
+# CodeAnt research: third-party code and notes, never publish
+research/
+.env
