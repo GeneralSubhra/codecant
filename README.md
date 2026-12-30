@@ -54,7 +54,7 @@ opencant --staged --secrets-only
 
 Every review also scans the added lines for secrets, without the model. Each one is reported as a critical security finding, even if the model part of the review fails. It finds AWS access key IDs, GitHub tokens, GitLab tokens, Slack tokens, Slack webhook URLs, Stripe live keys, Google API keys, Anthropic API keys, OpenAI API keys, npm tokens, SendGrid API keys and private keys.
 
-The secret itself is never printed or posted, only its kind, its first four characters and its length, or a fixed text for a private key. If the model quotes a secret of one of these kinds in a finding, it is redacted there too. A private key quoted without its header line is not recognised as one.
+The secret itself is never printed or posted, only its kind, its first four characters and its length, or a fixed text for a private key. If the model quotes a secret of one of these kinds in a finding, it is redacted there too. A private key quoted without its header line is not recognised as one. The hidden marker in a secret's comment and the `--json` output carry a short hash of the secret (`fingerprint` in the JSON).
 
 To silence a false match, put `opencant:allow-secret` on that line, or leave the file out with `--exclude`.
 
@@ -103,7 +103,7 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-- Findings at or above `comment-on` (default `major`) are posted inline on the changed lines. A later push does not repeat a comment already posted for the same file, line and category.
+- Findings at or above `comment-on` (default `major`) are posted inline on the changed lines. A later push does not repeat a comment already posted for the same file, line and category. A secret is matched by which secret it is as well, so a different secret on that line still gets its own comment.
 - With a custom `github-token`, comments from earlier runs are not recognised, so every run posts again.
 - One summary comment, updated on each push, holds the risk level, the findings not posted inline, skipped files and errors.
 - The check fails when a finding is at or above `fail-on` (default `critical`). `model` and `effort` are also inputs.
