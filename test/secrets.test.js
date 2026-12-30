@@ -66,8 +66,8 @@ test('findSecrets honors the allow marker', () => {
 test('findSecrets redacts, in order of position, the same way every call', () => {
   const line = `${github} ${aws}`;
   const expected = [
-    { rule: 'github-token', name: 'GitHub token', redacted: 'ghp_…(40)' },
-    { rule: 'aws-access-key-id', name: 'AWS access key ID', redacted: 'AKIA…(20)' },
+    { rule: 'github-token', name: 'GitHub token', redacted: 'ghp_…(40)', fingerprint: 'github-token:ba94fef9' },
+    { rule: 'aws-access-key-id', name: 'AWS access key ID', redacted: 'AKIA…(20)', fingerprint: 'aws-access-key-id:869d6b1b' },
   ];
   assert.deepEqual(findSecrets(line), expected);
   assert.deepEqual(findSecrets(line), expected);

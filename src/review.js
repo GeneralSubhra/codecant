@@ -134,13 +134,14 @@ export const secretFindings = (files) =>
       newLines(diff)
         .filter(({ added }) => added)
         .flatMap(({ line, text }) =>
-          findSecrets(text).map(({ name, redacted }) => ({
+          findSecrets(text).map(({ name, redacted, fingerprint }) => ({
             file,
             line,
             severity: 'critical',
             category: 'security',
             title: name,
             body: `This line adds a secret: ${redacted}. Remove it from the code. If it was ever committed or pushed, revoke and rotate it, because it stays in git history.\nIf this is a false match, put opencant:allow-secret on the line, or exclude the file with --exclude.`,
+            fingerprint,
           })),
         ),
     )
@@ -210,7 +211,8 @@ export async function review(files, stage, onProgress = () => {}, { securityOnly
     }),
   );
 
-  const fromModel = perBatch.flat().map((f) => ({ ...f, title: redactSecrets(f.title), body: redactSecrets(f.body) }));
+  // Only the secrets scan may set a fingerprint.
+  const fromModel = perBatch.flat().map(({ fingerprint, ...f }) => ({ ...f, title: redactSecrets(f.title), body: redactSecrets(f.body) }));
   return { findings: [...secrets, ...fromModel].sort(bySeverity), errors };
 }
 

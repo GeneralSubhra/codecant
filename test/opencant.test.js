@@ -799,7 +799,7 @@ test('review reports a secret on an added line, at its line in the new file', as
   assert.deepEqual(errors, []);
   assert.equal(findings.length, 1);
   const [{ body, ...rest }] = findings;
-  assert.deepEqual(rest, { file: '2.js', line: 3, severity: 'critical', category: 'security', title: 'GitHub token' });
+  assert.deepEqual(rest, { file: '2.js', line: 3, severity: 'critical', category: 'security', title: 'GitHub token', fingerprint: 'github-token:ba94fef9' });
   for (const part of [REDACTED, 'Remove it from the code', 'If it was ever committed or pushed, revoke and rotate it', 'opencant:allow-secret', '--exclude']) assert.ok(body.includes(part), part);
   assert.ok(!body.includes(SECRET));
   assert.equal(calls.verify, 0);
@@ -828,6 +828,13 @@ test('review keeps one security finding per secret and redacts what the model qu
     [3, 'bug', `leak ${REDACTED}`],
   ]);
   assert.ok(!JSON.stringify(findings).includes(SECRET));
+});
+
+test('review drops a fingerprint the model sets', async () => {
+  const { stage } = fakeStage({ generate: () => [{ ...finding('1.js'), fingerprint: 'github-token:00000000' }] });
+  const { findings } = await review([file('1.js')], stage);
+  assert.equal(findings.length, 1);
+  assert.ok(!('fingerprint' in findings[0]));
 });
 
 test('review reports secrets when the model stage throws, and redacts the error', async () => {

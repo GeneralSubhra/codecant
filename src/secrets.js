@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // A token must not be a slice of a longer identifier-like run. Every body is one character class, so no pattern backtracks badly.
 const token = (body) => new RegExp(`(?<![A-Za-z0-9_-])(?:${body})(?![A-Za-z0-9_-])`, 'g');
 
@@ -29,6 +31,9 @@ const isPlaceholder = (id, match) => id !== 'private-key' && (PLACEHOLDER.test(m
 
 const redact = (id, match) => (id === 'private-key' ? '-----BEGIN … PRIVATE KEY-----' : `${match.slice(0, 4)}…(${match.length})`);
 
+/** Tells secrets apart without showing them. */
+const fingerprint = (id, match) => `${id}:${createHash('sha256').update(match).digest('hex').slice(0, 8)}`;
+
 /** The secrets in one line of text, in order of position, redacted. */
 export function findSecrets(line) {
   if (line.includes('opencant:allow-secret')) return [];
@@ -36,7 +41,7 @@ export function findSecrets(line) {
   return SECRET_RULES.flatMap(({ id, name, pattern }) =>
     [...head.matchAll(pattern)]
       .filter(([match]) => !isPlaceholder(id, match))
-      .map(({ 0: match, index }) => ({ index, rule: id, name, redacted: redact(id, match) })),
+      .map(({ 0: match, index }) => ({ index, rule: id, name, redacted: redact(id, match), fingerprint: fingerprint(id, match) })),
   )
     .sort((a, b) => a.index - b.index)
     .map(({ index, ...found }) => found);
