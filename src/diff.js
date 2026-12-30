@@ -117,7 +117,7 @@ export function collectChanges(cwd, { staged = false, base, committed = false } 
     return { root, ...parseDiff(git(root, ...diffArgs, '--cached')) };
   }
   const from = base === undefined ? headOrEmptyTree(root) : git(root, 'merge-base', base, 'HEAD').trim();
-  if (committed) return { root, ...parseDiff(git(root, ...diffArgs, from, 'HEAD')) };
+  if (committed) return { root, ...parseDiff(git(root, ...diffArgs, from, 'HEAD', '--')) };
   const parsed = parseDiff(git(root, ...diffArgs, from));
   const skipped = parsed.skipped;
   // The directory, not the file: git shows a changed symlink as its target path and does not follow it.

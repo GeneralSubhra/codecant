@@ -516,3 +516,21 @@ test('only --github hides untracked files from the model', (t) => {
   assert.match(read(GITHUB_ARGS), /not a file/);
   assert.match(read(['--base', 'base']), /1\\tx/);
 });
+
+test('collectChanges with committed works when a file is named HEAD', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  git(root, 'branch', 'base');
+  git(root, 'checkout', '-b', 'change');
+  write(root, { 'a.js': 'two\n', HEAD: 'x\n' });
+  git(root, 'add', '.');
+  git(root, 'commit', '-m', 'change');
+  assert.deepEqual(paths(collectChanges(root, { base: 'base', committed: true }).files), ['HEAD', 'a.js']);
+});
+
+test('readFile with trackedOnly refuses an untracked file that replaced a tracked directory', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n', 'dir/a.txt': 'one\n' });
+  fs.rmSync(path.join(root, 'dir'), { recursive: true });
+  write(root, { dir: 'secret\n' });
+  assert.throws(() => readFile(root, { path: 'dir' }, true), /not a file/);
+  assert.match(readFile(root, { path: 'a.js' }, true), /one/);
+});
