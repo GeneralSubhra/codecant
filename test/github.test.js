@@ -216,3 +216,13 @@ test('summaryBody keeps errors and skipped files when a long list is cut', () =>
   assert.ok(body.length <= 65_000);
   assert.ok(body.includes('x.map') && body.includes('boom'));
 });
+
+test('the posted summary says when the review was security-only', async () => {
+  const post = async (options) => {
+    const { fetch, calls } = fakeFetch();
+    await postReview({ ...input, findings: [], fetch, ...options });
+    return calls.at(-1).body.body;
+  };
+  assert.match(await post({ securityOnly: true }), /^Security-only review: other problems are not reported\.$/m);
+  assert.doesNotMatch(await post({}), /Security-only/);
+});
