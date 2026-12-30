@@ -35,9 +35,10 @@ export function resolveReadable(root, p, trackedOnly) {
   }
   const relPosix = rel.split(path.sep).join('/');
   const known = attempt('git could not check this path', () =>
-    git(realRoot, '--literal-pathspecs', ...lsFiles(trackedOnly), '--', relPosix),
+    git(realRoot, '--literal-pathspecs', ...lsFiles(trackedOnly), '-z', '--', relPosix),
   );
-  if (!known.trim()) {
+  // Exact match: a path that replaced a tracked directory still lists the files that were under it.
+  if (!known.split('\0').includes(relPosix)) {
     throw new Error('path is ignored by git or not a file in the repository');
   }
   return real;
