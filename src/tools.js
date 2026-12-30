@@ -1,0 +1,135 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { betaTool } from '@anthropic-ai/sdk/helpers/beta/json-schema';
+import { git, inPlace } from './diff.js';
+
+// ponytail: output past this is cut off, not paged. Narrow the search or use offset and limit to see more.
+const MAX_OUTPUT = 60_000;
+const clip = (s) => (s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + '\n[output truncated]' : s);
+
+/** Run `fn`; on failure throw only `message`, because the original can name local paths and goes to the model. */
+function attempt(message, fn) {
+  try {
+    return fn();
+  } catch {
+    throw new Error(message);
+  }
+}
+
+const lsFiles = (trackedOnly) => ['ls-files', '--cached', ...(trackedOnly ? [] : ['--others', '--exclude-standard'])];
+
+/**
+ * Resolve a model-supplied path to a file the review may read.
+ * Tool arguments come from the model, and the model reads untrusted diffs, so
+ * this is a trust boundary: the path must stay inside the repository (after
+ * following symlinks and Windows short names) and must be a file git tracks or
+ * would track. Ignored files such as .env and everything under .git are refused.
+ * With `trackedOnly`, so are files git would track but does not yet.
+ */
+export function resolveReadable(root, p, trackedOnly) {
+  const realRoot = fs.realpathSync.native(root);
+  const real = attempt('no such file in the repository', () => fs.realpathSync.native(path.resolve(realRoot, String(p))));
+  const rel = path.relative(realRoot, real);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error('path is outside the repository');
+  }
+  const relPosix = rel.split(path.sep).join('/');
+  const known = attempt('git could not check this path', () =>
+    git(realRoot, '--literal-pathspecs', ...lsFiles(trackedOnly), '--', relPosix),
+  );
+  if (!known.trim()) {
+    throw new Error('path is ignored by git or not a file in the repository');
+  }
+  return real;
+}
+
+export function readFile(root, { path: p, offset = 1, limit = 2000 }, trackedOnly) {
+  const file = resolveReadable(root, p, trackedOnly);
+  const lines = attempt('the file could not be read', () => fs.readFileSync(file, 'utf8')).split('\n');
+  const start = Math.max(1, offset);
+  return clip(
+    lines
+      .slice(start - 1, start - 1 + limit)
+      .map((line, i) => `${start + i}\t${line}`)
+      .join('\n'),
+  );
+}
+
+// Given a plain path, git opens that directory directly, and on Windows aliases
+// such as GIT~1 then get past the ignore rules. An icase pathspec makes it walk
+// down from the root instead.
+const pathspec = (p) => `:(icase)${p}`;
+
+/** Run a git command that prints NUL-separated paths and keep the entries that are really in the repository. */
+function gitEntries(root, separator, args) {
+  let raw;
+  try {
+    raw = git(root, ...args);
+  } catch (err) {
+    if (err.status === 1) return 'no matches';
+    // Not git's own message: it can name local paths.
+    throw new Error('git could not run this; check that the pattern is valid and the path is inside the repository');
+  }
+  const realRoot = fs.realpathSync.native(root);
+  const seen = new Map();
+  let out = '';
+  for (const entry of raw.split(separator)) {
+    const name = entry.split('\0', 1)[0];
+    if (!name) continue;
+    if (!seen.has(name)) seen.set(name, inPlace(realRoot, name));
+    if (seen.get(name)) out += `${entry.replaceAll('\0', ':')}\n`;
+    if (out.length > MAX_OUTPUT) break;
+  }
+  return clip(out.trim()) || 'no matches';
+}
+
+// With -z, grep prints path NUL line NUL text.
+export const grep = (root, { pattern, path: p = '.' }, trackedOnly) =>
+  gitEntries(root, '\n', ['grep', '-nIz', '--no-color', ...(trackedOnly ? [] : ['--untracked']), '--no-recurse-submodules', '-E', '-e', pattern, '--', pathspec(p)]);
+
+export const listFiles = (root, { pattern = '.' }, trackedOnly) =>
+  gitEntries(root, '\0', [...lsFiles(trackedOnly), '-z', '--', pathspec(pattern)]);
+
+const str = (description) => ({ type: 'string', description });
+
+export const makeTools = (root, { trackedOnly = false } = {}) => [
+  betaTool({
+    name: 'read_file',
+    description: 'Read a file from the repository. Returns lines prefixed with their line number.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: str('Path relative to the repository root'),
+        offset: { type: 'integer', description: 'First line to return, starting at 1' },
+        limit: { type: 'integer', description: 'Maximum number of lines to return' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    run: (input) => readFile(root, input, trackedOnly),
+  }),
+  betaTool({
+    name: 'grep',
+    description: 'Search file contents with an extended regular expression. Returns path:line:text matches.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pattern: str('Extended regular expression'),
+        path: str('File or directory to search, relative to the repository root'),
+      },
+      required: ['pattern'],
+      additionalProperties: false,
+    },
+    run: (input) => grep(root, input, trackedOnly),
+  }),
+  betaTool({
+    name: 'list_files',
+    description: 'List repository files, optionally limited to a directory or a git pathspec such as "src/*.js".',
+    inputSchema: {
+      type: 'object',
+      properties: { pattern: str('Directory or git pathspec, relative to the repository root') },
+      additionalProperties: false,
+    },
+    run: (input) => listFiles(root, input, trackedOnly),
+  }),
+];
