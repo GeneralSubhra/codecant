@@ -40,7 +40,7 @@ def _scanned(repo: dict) -> str:
 
 # As the pages call them, in their order.
 KIND_NAMES = {
-    "sast": "Static analysis", "secrets": "Exposed secrets", "iac": "Infrastructure as code", "sca": "Vulnerable dependencies", "crypto": "Weak cryptography", "licence": "Restrictive licences", "ai": "AI review findings",
+    "sast": "Static analysis", "secrets": "Exposed secrets", "iac": "Infrastructure as code", "sca": "Vulnerable dependencies", "supplychain": "Supply chain", "crypto": "Weak cryptography", "licence": "Restrictive licences", "ai": "AI review findings",
     "antipattern": "Antipatterns", "docstrings": "Missing documentation", "complexity": "Complex functions", "duplicates": "Duplicated code", "deadcode": "Dead code", "pentest": "Security audit",
 }  # fmt: skip
 IN_TEST_CODE = "In test code"

@@ -75,11 +75,13 @@ TERRAFORM = {
     ),
 }  # fmt: skip
 HEAD = "      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n"
+SCRIPT = WORKFLOW + "      - uses: actions/github-script@v7\n        with:\n          script: |\n"
 ACTIONS = {
     "001": ("critical", [(TARGET + HEAD, 11), (TARGET.replace("\n  pull_request_target:\n    types: [opened]", " [push, pull_request_target]") + HEAD, 9)], [WORKFLOW + HEAD, TARGET + "      - uses: actions/checkout@v4", TARGET + HEAD.replace("head", "base")]),
     "002": ("major", [(WORKFLOW + "      - run: echo ${{ github.event.issue.title }}", 5), (WORKFLOW + "      - name: a\n        run: |\n          a\n          echo \"${{github.head_ref}}\"", 8)], [WORKFLOW + "      - run: echo ${{ github.event.issue.number }} ${{ github.sha }}", WORKFLOW + "      - env:\n          A: ${{ github.event.issue.title }}\n        run: echo \"$A\"", WORKFLOW + "      # - run: echo ${{ github.event.issue.title }}\n      - run: a"]),
     "003": ("major", [("permissions: write-all\n" + WORKFLOW, 1), (TARGET.replace("permissions:\n  contents: read\n", ""), 2)], [WORKFLOW, TARGET, "permissions: read-all\n" + WORKFLOW]),
     "004": ("minor", [(WORKFLOW + "      - uses: a/b@v1", 5), (WORKFLOW + "      - uses: a/b/c@main # v1", 5)], [WORKFLOW + "      - uses: a/b@" + "0a" * 20 + " # v1", WORKFLOW + "      - uses: actions/checkout@v4\n      - uses: github/codeql-action/init@v3\n      - uses: ./a\n      - uses: docker://a:1"]),
+    "005": ("major", [(SCRIPT + "            console.log('${{ github.event.issue.title }}')", 8), (SCRIPT + "            const msg = '${{ github['event'].comment.body }}'", 8)], [SCRIPT + "            console.log(context.payload.issue.title)", SCRIPT + "            console.log(process.env.TITLE)", SCRIPT.replace("actions/github-script", "./local") + "            ${{ github.event.issue.title }}"]),
 }  # fmt: skip
 
 
@@ -88,6 +90,10 @@ def check(function, source):
 
 
 class RulesTest(unittest.TestCase):
+    def test_workflow_index_access(self):
+        self.assertEqual(check(iac._workflow, TARGET + HEAD.replace(".head.sha", "['head']['sha']")), [(11, "OC-IAC-GHA-001", "critical")])
+        self.assertEqual(check(iac._workflow, WORKFLOW + "      - run: echo ${{ github.event['issue'].title }}"), [(5, "OC-IAC-GHA-002", "major")])
+
     def test_every_rule(self):
         groups = {"DOCKER": (iac._dockerfile, DOCKER), "COMPOSE": (iac._compose, COMPOSE), "K8S": (iac._kubernetes, KUBERNETES), "TF": (iac._terraform, TERRAFORM), "GHA": (iac._workflow, ACTIONS)}
         self.assertEqual([f"OC-IAC-{group}-{number}" for group, (_, cases) in groups.items() for number in cases], list(RULES))
@@ -119,8 +125,9 @@ class RulesTest(unittest.TestCase):
 
     def test_actions_are_listed_once(self):
         source = WORKFLOW + "      - uses: a/b@v1\n      - uses: c/d@v2 # openaunt:ignore\n      - uses: e/f@v3\n" + "      - uses: g/h@v4\n" * 30
-        [hit] = iac._workflow(source)
-        [finding] = iac.build_findings("a", source.split("\n"), [hit], RULES)
+        left_out = []
+        [finding] = iac.build_findings("a", source.split("\n"), iac._workflow(source), RULES, skipped=left_out)
+        self.assertEqual(left_out, [{"path": "a", "reason": "1 finding(s) suppressed by an ignore comment"}])
         self.assertEqual(finding["line"], 5)
         self.assertIn(" Used here: a/b@v1 (line 5), e/f@v3 (line 7), g/h@v4 (line 8), ", finding["body"])
         self.assertTrue(finding["body"].endswith(" and 12 more."))
@@ -156,6 +163,10 @@ class ScanTest(unittest.TestCase):
     def test_order_and_the_ignore_marker(self):
         result = scan_iac(temp_repo(self, {"Dockerfile": "FROM a # openaunt:ignore\nFROM b\nRUN curl -k a | sh; chmod 777 b\nRUN chmod 777 a # openaunt:ignore\n"}))
         self.assertEqual([(f["line"], f["rule"][-3:]) for f in result["findings"]], [(2, "001"), (2, "002"), (3, "004"), (3, "006"), (3, "007")])
+        self.assertEqual(result["skipped"], [{"path": "Dockerfile", "reason": "2 finding(s) suppressed by an ignore comment"}])
+        # Also when no action is left to report.
+        result = scan_iac(temp_repo(self, {".github/workflows/a.yml": WORKFLOW + "      - uses: c/d@v2 # openaunt:ignore\n"}))
+        self.assertEqual((result["findings"], result["skipped"]), ([], [{"path": ".github/workflows/a.yml", "reason": "1 finding(s) suppressed by an ignore comment"}]))
 
     def test_no_secret_is_shown(self):
         files = {

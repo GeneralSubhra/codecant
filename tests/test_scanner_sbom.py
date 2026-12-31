@@ -11,7 +11,7 @@ from test_scanner_dependencies import Index, Osv, project
 
 from openaunt import __version__
 from openaunt.scanners import dependencies, docstrings, sbom
-from openaunt.scanners.dependencies import NOT_JUDGED, PackageIndex
+from openaunt.scanners.dependencies import NO_LOCK, NOT_JUDGED, PackageIndex, scan_dependencies
 from openaunt.scanners.sbom import build_sbom, summarise_sbom, to_cyclonedx
 
 FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -155,6 +155,69 @@ class RelationTest(SbomTest):
 
 
 class VulnerabilityTest(SbomTest):
+    def test_yarn_classic_registry_boundaries(self):
+        lock = """# yarn lockfile v1
+
+lodash@^4.17.0, lodash@~4.17.20:
+  version "4.17.20"
+  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#hash"
+  dependencies:
+    child "^1"
+
+"@org/private@^2":
+  version "2.0.0"
+  resolved "https://user:hidden@registry.npmjs.org.invalid/private.tgz"
+
+local@file:../local:
+  version "1.0.0"
+
+"alias@npm:@scope/real@^1":
+  version "1.2.0"
+  resolved "https://registry.npmjs.org/@scope/real/-/real-1.2.0.tgz"
+"""
+        root = temp_repo(self, {"web/yarn.lock": lock, "web/package.json": '{"dependencies":{"lodash":"^4.17.0"}}'})
+        osv = Osv()
+        result = build_sbom(root, offline=False, transport=osv)
+        packages = {c["name"]: c for c in result["components"]}
+        self.assertEqual(set(packages), {"lodash", "@org/private", "local", "@scope/real"})
+        self.assertEqual(packages["lodash"]["relation"], "direct")
+        self.assertEqual(packages["lodash"]["line"], 3)
+        self.assertEqual(packages["lodash"]["vulnerabilities"][0]["fixed"], ["4.17.21"])
+        self.assertEqual(packages["@scope/real"]["purl"], "pkg:npm/%40scope/real@1.2.0")
+        scan = dependencies.scan_dependencies(root, offline=False, fetch=osv)
+        self.assertTrue(any(f["file"] == "web/yarn.lock" and "lodash" in f["title"] for f in scan["findings"]))
+        for name in ("@org/private", "local"):
+            self.assertIsNone(packages[name]["purl"])
+            self.assertNotIn(name, json.dumps(osv.queries))
+        self.assertNotIn("hidden", json.dumps([scan, result]))
+
+    def test_yarn_metadata_without_entries_is_reported(self):
+        result = self.build({"yarn.lock": "__metadata:\n  version: 8\n"})
+        self.assertEqual(result["components"], [])
+        self.assertIn("unsupported", result["skipped"][0]["reason"])
+
+    def test_shrinkwrap_advisories_and_private_sources(self):
+        file = "web/npm-shrinkwrap.json"
+        lock = npm_lock({"node_modules/lodash": {"version": "4.17.20", "license": "MIT"},
+                         "node_modules/internal": {"version": "1.0.0", "resolved": "git+ssh://x"}},
+                        {"dependencies": {"lodash": "4.17.20"}})
+        osv = Osv()
+        root = temp_repo(self, {file: lock})
+        result = build_sbom(root, offline=False, transport=osv)
+        packages = {c["name"]: c for c in result["components"]}
+        public = packages["lodash"]
+        self.assertEqual((public["relation"], public["licence"], public["file"]), ("direct", "MIT", file))
+        self.assertEqual(public["vulnerabilities"][0]["fixed"], ["4.17.21"])
+        self.assertEqual(packages["internal"]["source"], "git")
+        scan = dependencies.scan_dependencies(root, offline=False, fetch=osv)
+        self.assertTrue(any(f["file"] == file and "GHSA-35jh-r3h4-6jhm" in f["title"] for f in scan["findings"]))
+        self.assertNotIn("internal", json.dumps(osv.queries))
+
+    def test_shrinkwrap_v1_uses_adjacent_manifest(self):
+        lock = json.dumps({"lockfileVersion": 1, "dependencies": {"a": {"version": "1.0.0"}}})
+        files = {"web/npm-shrinkwrap.json": lock, "web/package.json": '{"dependencies":{"a":"1"}}'}
+        self.assertEqual(self.fields(files, "relation"), [("a", "1.0.0", "direct")])
+
     def test_vulnerabilities_are_attached(self):
         osv = Osv()
         lock = npm_lock({"node_modules/lodash": {"version": "4.17.20"}, "node_modules/minimatch": {"version": "11.0.22", "resolved": "git+ssh://x"}, "node_modules/a": {"version": "1.0.0"}})
@@ -290,7 +353,7 @@ class CycloneDxTest(SbomTest):
         components = self.build({"package-lock.json": lock, "x/package-lock.json": other}, offline=False, transport=Osv())["components"]
         document = to_cyclonedx(components, "app\x1b", "1.2", serial_number=SERIAL, timestamp="2026-01-01T00:00:00Z")
         self.assertEqual((document["bomFormat"], document["specVersion"], document["serialNumber"], document["version"]), ("CycloneDX", "1.5", SERIAL, 1))
-        self.assertEqual(document["metadata"], {"timestamp": "2026-01-01T00:00:00Z", "tools": {"components": [{"type": "application", "name": "OpenAunt", "version": __version__}]}, "component": {"type": "application", "name": "app<U+001B>", "version": "1.2"}})
+        self.assertEqual(document["metadata"], {"timestamp": "2026-01-01T00:00:00Z", "tools": {"components": [{"type": "application", "name": "OpenAunt", "version": __version__}]}, "component": {"type": "application", "name": "app<U+001B>", "version": "1.2", "bom-ref": "openaunt:repository"}})
         first = {"type": "library", "bom-ref": "pkg:npm/%40s/a@1.0.0", "name": "@s/a", "version": "1.0.0", "purl": "pkg:npm/%40s/a@1.0.0", "scope": "required", "licenses": [{"expression": "MIT"}]}
         self.assertEqual(document["components"][0], first)
         self.assertEqual([c.get("licenses") for c in document["components"][1:]], [[{"license": {"name": "SEE x"}}], None, [{"license": {"name": "UNLICENSED"}}]])
@@ -320,6 +383,75 @@ class CycloneDxTest(SbomTest):
         self.assertRegex(document["serialNumber"], r"\Aurn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
         self.assertNotEqual(document["serialNumber"], to_cyclonedx(components, "app")["serialNumber"])
         self.assertTrue({"timestamp"}.isdisjoint(document["metadata"]) and "vulnerabilities" not in document and "version" not in document["metadata"]["component"])
+
+
+class DependencyGraphTest(SbomTest):
+    ROOT = "openaunt:repository"
+
+    def graph(self, files):
+        """What each package needs by name, with None for a composition that is incomplete, and the packages that are in no entry."""
+        document = to_cyclonedx(self.build(files)["components"], "app")
+        names = {self.ROOT: "app"} | {c["bom-ref"]: c["name"] for c in document["components"]}
+        needs = {names[d["ref"]]: [names[ref] for ref in d["dependsOn"]] for d in document["dependencies"]}
+        compositions = {c["aggregate"]: sorted(names[ref] for ref in c["dependencies"]) for c in document["compositions"]}
+        self.assertNotIn("complete", compositions)
+        # Everything is said to be incomplete or not known.
+        self.assertEqual(sorted(name for listed in compositions.values() for name in listed), sorted(names.values()))
+        return needs, compositions.get("incomplete", []), sorted(names.values() - needs.keys())
+
+    def test_npm(self):
+        packages = {
+            "node_modules/a": {"version": "1.0.0", "dependencies": {"b": "1", "gone": "1"}},
+            "node_modules/b": {"version": "1.0.0"},
+            "node_modules/a/node_modules/b": {"version": "2.0.0", "dependencies": {"c": "1"}},
+            "node_modules/c": {"version": "1.0.0"},
+        }
+        components = self.build({"package-lock.json": npm_lock(packages, {"dependencies": {"a": "1"}})})["components"]
+        self.assertEqual({(c["name"], c["version"]): c["dependsOn"] for c in components}, {("a", "1.0.0"): ["pkg:npm/b@2.0.0"], ("b", "1.0.0"): [], ("b", "2.0.0"): ["pkg:npm/c@1.0.0"], ("c", "1.0.0"): []})
+        document = to_cyclonedx(components, "app")
+        self.assertEqual(document["dependencies"][0], {"ref": self.ROOT, "dependsOn": ["pkg:npm/a@1.0.0"]})
+
+    def test_uv_with_an_extra(self):
+        lock = """[[package]]
+name = "app"
+version = "1"
+source = { virtual = "." }
+dependencies = [{ name = "a", extra = ["fast"] }, { name = "d" }]
+
+[[package]]
+name = "a"
+version = "1"
+dependencies = [{ name = "b" }]
+[package.optional-dependencies]
+fast = [{ name = "c" }]
+
+[[package]]
+name = "b"
+version = "1"
+
+[[package]]
+name = "c"
+version = "1"
+
+[[package]]
+name = "d"
+version = "1"
+[package.optional-dependencies]
+unused = [{ name = "b" }]
+"""
+        self.assertEqual(self.graph({"uv.lock": lock}), ({"app": ["a", "d"], "a": ["b", "c"], "b": [], "c": [], "d": []}, [], []))
+
+    def test_a_file_that_does_not_tell_leaves_its_packages_out(self):
+        lock = npm_lock({"node_modules/a": {"version": "1.0.0", "dependencies": {"b": "1"}}, "node_modules/b": {"version": "1.0.0"}}, {"dependencies": {"a": "1"}})
+        yarn = '# yarn lockfile v1\n\n"y@1":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/y/-/y-1.0.0.tgz#0"\n\n"b@1":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/b/-/b-1.0.0.tgz#0"\n'
+        # The other one can say more about b, and also what else the project needs.
+        self.assertEqual(self.graph({"package-lock.json": lock, "x/yarn.lock": yarn}), ({"app": ["a"], "a": ["b"], "b": []}, ["app", "b"], ["y"]))
+        # Nothing says what is direct, which is not the same as nothing being direct.
+        self.assertEqual(self.graph({"yarn.lock": yarn}), ({}, [], ["app", "b", "y"]))
+
+    def test_a_package_that_is_not_listed_makes_the_graph_incomplete(self):
+        lock = npm_lock({"node_modules/a": {"version": "1.0.0", "dependencies": {"b": "1"}}, "node_modules/b": {"version": "file:../b"}}, {"dependencies": {"a": "1"}})
+        self.assertEqual(self.graph({"package-lock.json": lock}), ({"app": ["a"], "a": []}, ["a"], []))
 
 
 class HostileInputTest(SbomTest):
@@ -437,6 +569,64 @@ def check_syntax(test, name):
     for node in ast.walk(tree):
         if isinstance(node, ast.FormattedValue):
             test.assertNotIn("\\", ast.unparse(node.value), name)
+
+
+class UnlockedTest(unittest.TestCase):
+    """Manifests with dependencies that nothing was read from."""
+
+    def notes(self, files):
+        root = temp_repo(self, files)
+        found = [sorted(s["path"] for s in result["skipped"] if s["reason"] == NO_LOCK) for result in (build_sbom(root), scan_dependencies(root, offline=True))]
+        self.assertEqual(*found)
+        return found[0]
+
+    def test_a_manifest_without_a_lock_file_leaves_one_note(self):
+        named = {
+            "setup.py": "setup(install_requires=['flask'])", "setup.cfg": "[options]\ninstall_requires =\n  flask\n", "pyproject.toml": '[project]\ndependencies = ["flask"]', "Pipfile": '[packages]\nflask = "*"',
+            "pom.xml": "<project><dependencies><dependency><groupId>g</groupId></dependency></dependencies></project>", "build.gradle": "dependencies {\n  implementation 'a:b:1'\n}", "build.gradle.kts": 'dependencies {\n  api("a:b:1")\n}',
+            "Gemfile": "source 'https://rubygems.org'\ngem 'rails'", "composer.json": '{"require": {"php": "^8", "a/b": "^1"}}', "Cargo.toml": '[dependencies]\nserde = "1"', "App.csproj": '<Project><ItemGroup><PackageReference Include="A" Version="1" /></ItemGroup></Project>',
+            "package.json": '{"dependencies": {"a": "1"}}', "dev-requirements.txt": "flask==1.0", "base-requirements.in": "flask",
+        }  # fmt: skip
+        for name, text in named.items():
+            for folder in ("", "app/"):
+                self.assertEqual(self.notes({folder + name: text}), [folder + name])
+            self.assertEqual(self.notes({f"tests/{name}": text, f"node_modules/x/{name}": text}), [], name)
+        self.assertEqual(self.notes({f"{i}/{name}": text for i, (name, text) in enumerate(named.items())}), sorted(f"{i}/{name}" for i, name in enumerate(named)))
+
+    def test_one_without_dependencies_leaves_none(self):
+        self.assertEqual(self.notes({
+            "setup.py": "setup(name='a')", "pyproject.toml": '[project]\nname = "a"\n[build-system]\nrequires = ["hatchling"]', "pom.xml": "<project/>", "build.gradle": "plugins { id 'java' }", "Gemfile": "source 'x'",
+            "composer.json": '{"require": {"php": "^8", "ext-json": "*"}}', "Cargo.toml": '[package]\nname = "a"', "a.csproj": "<Project/>", "package.json": '{"scripts": {"dependencies": "x"}}', "requirements.in": "# none",
+        }), [])  # fmt: skip
+
+    def test_a_lock_file_that_answers_for_it(self):
+        npm, lock = '{"dependencies": {"a": "1"}}', json.dumps({"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0"}}})
+        cargo, cargo_lock = '[dependencies]\na = "1"', '[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        python = '[project]\ndependencies = ["a"]'
+        cases = [
+            ({"package.json": npm, "package-lock.json": lock}, []),
+            # It is noted already.
+            ({"package.json": npm, "package-lock.json": "{ not json"}, []),
+            # It names nothing.
+            ({"package.json": npm, "package-lock.json": "{}"}, ["package.json"]),
+            ({"package.json": '{"workspaces": ["web"]}', "package-lock.json": lock, "web/package.json": npm}, []),
+            ({"package.json": "{}", "pnpm-workspace.yaml": "packages: [web]", "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-x}\n", "web/package.json": npm}, []),
+            # Another project, for which the lock file above says nothing.
+            ({"package.json": npm, "package-lock.json": lock, "web/package.json": npm}, ["web/package.json"]),
+            ({"Cargo.toml": '[workspace]\nmembers = ["x"]', "Cargo.lock": cargo_lock, "x/Cargo.toml": cargo}, []),
+            ({"pyproject.toml": python, "requirements.txt": "a==1.0"}, []),
+            ({"setup.py": "install_requires=['a']", "requirements/base.txt": "a==1.0", "requirements/base.in": "a"}, []),
+            ({"requirements.txt": "a==1.0", "app/package.json": npm}, ["app/package.json"]),
+            ({"pom.xml": "<dependency>", "gradle.lockfile": "a:b:1.0=x"}, ["pom.xml"]),
+        ]
+        for files, expected in cases:
+            self.assertEqual(self.notes(files), expected, files)
+
+    def test_the_files_in_a_folder_of_requirements_are_read(self):
+        root = temp_repo(self, {"requirements/base.txt": "flask==1.0\n", "requirements/constraints.txt": "a==1.0\n", "app/requirements/dev.txt": "-r base.txt\nblack\n"})
+        result = build_sbom(root)
+        self.assertEqual([(c["file"], c["name"], c["version"]) for c in result["components"]], [("requirements/base.txt", "flask", "1.0")])
+        self.assertIn({"path": "app/requirements/dev.txt", "reason": "1 requirement(s) not pinned with == were not checked"}, result["skipped"])
 
 
 if __name__ == "__main__":

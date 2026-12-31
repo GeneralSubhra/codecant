@@ -973,7 +973,12 @@ class ComparisonTest(HtmlCase):
         # A scanner looks for some of the same.
         scanned = build(scans=[scan()])
         self.assertIn("repository scanners (sast)", scanned["appendices"]["coverage"][0]["examined"])
-        self.assertEqual([row["open"] for row in scanned["summary"]["owasp"] if row["id"] in ("A06", "A09", "A10")], [0, None, None])
+        self.assertEqual([row["open"] for row in scanned["summary"]["owasp"] if row["id"] in ("A06", "A09", "A10")], [0, None, 0])
+        # The scanner looks for this in Python only, and a stored scan does not say whether there is any.
+        ways = {row["id"]: row["examined"] for row in scanned["summary"]["owasp"]}
+        self.assertEqual((ways["A10"], "Python" in ways["A03"]), ("examined: repository scanners (sast, Python code only)", False))
+        [requests] = [row for row in scanned["appendices"]["coverage"] if row["cwes"] == ["CWE-918"]]
+        self.assertEqual((requests["open"], requests["examined"]), (0, "examined: repository scanners (sast, Python code only)"))
         self.assertEqual({row["open"] for row in build()["summary"]["owasp"]}, {None})
 
     def test_6_a_host_without_findings_does_not_read_as_clean(self):

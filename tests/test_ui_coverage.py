@@ -243,7 +243,7 @@ class GateRulesTest(unittest.TestCase):
         report = {"kinds": entries, "scan": {"commit": commit, "errors": errors or {}}}
         found = gates.evaluate([{**default, "enabled": True, **over}], report, list(uploads))
         [line] = found["gates"]
-        self.assertEqual(found["status"], "failed" if line["status"] == "failed" else "passed")
+        self.assertEqual(found["status"], "not_judged" if line["status"] == "not_applicable" else line["status"])
         self.assertEqual((line["id"], line["gate"]), (gate, gate))
         return line["status"], line["value"], line["message"]
 
@@ -259,7 +259,7 @@ class GateRulesTest(unittest.TestCase):
         for kind in KINDS:
             self.assertEqual(self.said(kind, errors={kind: ["It \x1b[31mbroke.", "more"]}), ("failed", None, "The scanner reported an error: It  [31mbroke."))
             self.assertEqual(self.said(kind, status="failed"), ("failed", None, "The scan has no answer from this scanner."))
-            self.assertEqual(self.said(kind, status="off"), ("not_applicable", None, "This was turned off for the scan."))
+            self.assertEqual(self.said(kind, status="off"), ("not_applicable", None, "This check was not part of the scan yet." if kind == "supplychain" else "This was turned off for the scan."))
         # The licences come from the scanner of the packages. Without an answer from OSV.dev they are known.
         self.assertEqual(self.said("licence", errors={"sca": ["x"]}, status="failed")[0::2], ("failed", "The scanner reported an error: x"))
         self.assertEqual(self.said("licence", errors={"sca": ["offline"]})[0], "passed")
@@ -285,7 +285,7 @@ class GateRulesTest(unittest.TestCase):
         first = gates.default_gates(62.5)
         self.assertEqual(gates.check_gates(first), first)
         self.assertEqual([gate["gate"] for gate in first], [*KINDS, "coverage", "coverage_change"])
-        self.assertEqual({gate["gate"]: (gate["threshold"], gate["severity"]) for gate in first if gate["enabled"]}, {"secrets": (0, "minor"), "sast": (0, "critical"), "iac": (0, "critical"), "sca": (0, "critical"), "ai": (0, "critical")})
+        self.assertEqual({gate["gate"]: (gate["threshold"], gate["severity"]) for gate in first if gate["enabled"]}, {"secrets": (0, "minor"), "sast": (0, "critical"), "iac": (0, "critical"), "sca": (0, "critical"), "supplychain": (0, "critical"), "ai": (0, "critical")})
         self.assertEqual([(gate["enabled"], gate["threshold"], gate["severity"]) for gate in first[-2:]], [(False, 62.5, None), (False, 1, None)])
 
     def test_gates_are_checked(self):
@@ -350,9 +350,9 @@ class GateTest(CoverageTestCase):
             run = d.run(repo, OFF)
         [result] = self.results()
         self.assertEqual({key: value for key, value in result.items() if key not in ("id", "at", "gates")}, {
-            "runId": run["id"], "commit": head(repo["path"]), "branch": run["branch"], "status": "failed", "repoId": repo["id"], "repoName": repo["name"], "counts": {"passed": 2, "failed": 1, "notApplicable": 2},
+            "runId": run["id"], "commit": head(repo["path"]), "branch": run["branch"], "status": "failed", "repoId": repo["id"], "repoName": repo["name"], "counts": {"passed": 3, "failed": 1, "notApplicable": 2},
         })
-        self.assertEqual([(line["gate"], line["status"], line["value"]) for line in result["gates"]], [("secrets", "passed", 0), ("sast", "failed", 1), ("iac", "passed", 0), ("sca", "not_applicable", None), ("ai", "not_applicable", None)])
+        self.assertEqual([(line["gate"], line["status"], line["value"]) for line in result["gates"]], [("secrets", "passed", 0), ("sast", "failed", 1), ("iac", "passed", 0), ("sca", "not_applicable", None), ("supplychain", "passed", 0), ("ai", "not_applicable", None)])
         self.assertEqual(result["gates"][1], {"id": "sast", "gate": "sast", "status": "failed", "value": 1, "threshold": 0, "message": "1 open critical finding; the limit is 0."})
         self.assertEqual([d.get(f"{url}/scans")[key] for key in ("scans", "latest")][0][0]["gateStatus"], "failed")
         self.assertEqual(d.get(f"{url}/scans/{run['id']}/report")["scan"]["gateStatus"], "failed")
@@ -385,7 +385,7 @@ class GateTest(CoverageTestCase):
         commit_all(repo["path"], {"a.js": "two\n"})
         run = d.run(repo, OFF)
         [result] = self.results()
-        self.assertEqual((result["status"], result["counts"]), ("passed", {"passed": 0, "failed": 0, "notApplicable": 2}))
+        self.assertEqual((result["status"], result["counts"]), ("not_judged", {"passed": 0, "failed": 0, "notApplicable": 2}))
         self.upload(d, repo, lcov(a=799))
         result = self.evaluate(run)[1]["result"]
         self.assertEqual([(line["status"], line["value"]) for line in result["gates"]], [("failed", 79.9), ("failed", -10.1)])

@@ -5,14 +5,18 @@ Where two scanners report the same thing, one of them keeps it: see without_repe
 """
 
 import hashlib
+import io
 import json
 import re
+import tokenize
 from collections import Counter
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 from .. import dast
+from ..advisories import Local, with_exploits
 from ..gitdiff import _excluded_files, git
 from ..review import by_severity, describe, is_auth_error, scan_repository
 from ..secretscan import fixture_reason, scanner_modules, scanner_test
@@ -21,16 +25,19 @@ from .antipatterns import scan_antipatterns
 from .complexity import JS_FILES, _is_generated, clean, scan_complexity, summarise_complexity
 from .crypto import scan_crypto, summarise_crypto
 from .deadcode import scan_deadcode
-from .dependencies import INDEX_HOST, MAX_BATCHES, MAX_QUERIES, QUERY_URL, LockReader, Package, PackageIndex, _fetch, _title, scan_dependencies
+from .dependencies import INDEX_HOST, MAX_QUERIES, QUERY_URL, LockReader, Package, PackageIndex, _fetch, _title, scan_dependencies, source_of
 from .docstrings import VENDORED, is_test_code, scan_docstrings, summarise_docstrings
 from .duplicates import scan_duplicates, summarise_duplicates
 from .iac import scan_iac
-from .sast import scan_sast
+from .sast import MAX_LINE, NEWLINE, REDACTED, redact_line, scan_sast
 from .sbom import build_sbom
+from .supplychain import full_line, scan_supplychain
 
-KINDS = ("secrets", "sast", "iac", "sca", "licence", "crypto", "complexity", "docstrings", "deadcode", "duplicates", "antipattern", "ai")
+KINDS = ("secrets", "sast", "iac", "sca", "licence", "supplychain", "crypto", "complexity", "docstrings", "deadcode", "duplicates", "antipattern", "ai")
 # About security. The other kinds are about quality, except that a finding of the model says itself which it is.
-SECURITY_KINDS = ("secrets", "sast", "iac", "sca", "licence", "crypto")
+SECURITY_KINDS = ("secrets", "sast", "iac", "sca", "licence", "supplychain", "crypto")
+# A finding shows only a part of what it is about, so these have a digest: see with_digests().
+DIGESTED = ("sast", "iac", "supplychain", "crypto")
 # ponytail: of one kind in one scan, the most severe first. A repository with more needs its rules changed, not a longer list.
 MAX_FINDINGS = 5000
 MAX_SKIPPED = 500
@@ -53,7 +60,8 @@ def finding_key(finding: dict, occurrence: int = 0) -> str:
     sca                    ecosystem, package, version and the preferred id of the advisory: one state in every lock file
     licence                ecosystem, package and version
     ai                     file, category and title
-    of the other scanners  rule, file, and the trimmed snippet, or the title where a scanner gives no snippet, and which
+    of the other scanners  rule, file, and the trimmed snippet, or the title where a scanner gives no snippet, or the `subject` of
+                           supplychain, a hash of the whole command or of all packages and addresses that it is about without passwords, and which
                            `occurrence` of these in the file it is, from the top. A copy of the line above it takes over its key.
     """
     kind = finding["kind"]
@@ -64,7 +72,7 @@ def finding_key(finding: dict, occurrence: int = 0) -> str:
     elif kind == "ai":
         names = finding.get("file"), finding.get("category"), finding.get("title")
     else:
-        names = finding.get("rule"), finding.get("file"), (finding.get("snippet") or finding.get("title") or "").strip(), occurrence
+        names = finding.get("rule"), finding.get("file"), (finding.get("subject") or finding.get("snippet") or finding.get("title") or "").strip(), occurrence
     return hashlib.sha256(json.dumps([kind, *names]).encode()).hexdigest()[:16]
 
 
@@ -78,6 +86,79 @@ def identified(findings: list[dict], kind: str | None = None) -> list[dict]:
         keys[i] = finding_key(finding, seen[first]) if seen[first] else first
         seen[first] += 1
     return [{**finding, "key": keys[i]} for i, finding in enumerate(named)]
+
+
+# Of one scan. Each takes about 0.07 s.
+MAX_SLOW_DIGESTS = 500
+
+
+def _statements(text: str) -> dict[int, tuple[int, int]]:
+    """The first and last line of the Python statement that each line is part of, as far as the text can be read. The body of a block is not part of its first line."""
+    spans = {}
+    start = 0
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
+            if token.type == tokenize.NEWLINE:
+                spans.update(dict.fromkeys(range(start, token.start[0] + 1), (start, token.start[0])))
+                start = 0
+            elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT):
+                start = start or token.start[0]
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    return spans
+
+
+def _is_hidden(finding: dict, text: str) -> bool:
+    """Whether a finding does not show all of its text, because that can be a password. A long text counts as such without a look at it."""
+    flat = " ".join(text.split("\n"))
+    literals = finding["kind"] == "crypto"
+    hides = "subject" not in finding and REDACTED in (finding.get("snippet") or "")
+    return hides or len(flat) > MAX_LINE or any(redact_line(part, literals=literals) != part for part in (flat, *text.split("\n")))
+
+
+def _slow_digest(key: str, text: str) -> str | None:
+    try:
+        return hashlib.scrypt(text.encode(errors="replace"), salt=key.encode(), n=2**15, r=8, p=1, maxmem=2**26, dklen=8).hex()
+    except (AttributeError, ValueError):
+        # Not every build of OpenSSL has it.
+        return None
+
+
+def with_digests(root: str, findings: list[dict], abouts: dict[tuple[str, int, str], str]) -> list[dict]:
+    """The findings with a `digest` where the kind is one of DIGESTED: a hash of all that the finding is about, as it is in the file.
+
+    A snippet is cut and redacted, so the text can change without a change of the key. Whoever trusts an earlier decision has to compare both.
+    That text is what `abouts` has for a finding, else the whole statement in Python, and in other files the line. A text that can have a
+    password in it gets a hash that is slow to guess from, and none after MAX_SLOW_DIGESTS of these.
+    """
+    texts: dict[tuple[str, int], str] = {}
+    wanted: dict[str, set[int]] = {}
+    for finding in findings:
+        if finding["kind"] in DIGESTED and "subject" not in finding:
+            wanted.setdefault(finding["file"], set()).add(finding["line"])
+    for file, _, text in tracked_texts(root, wanted.__contains__):
+        # Python counts a lone \r as a line end.
+        lines = NEWLINE.split(text) if file.endswith(".py") else text.split("\n")
+        spans = _statements(text) if file.endswith(".py") else {}
+        for number in wanted[file]:
+            first, last = spans.get(number, (0, 0))
+            texts[file, number] = "\n".join(map(str.strip, lines[first - 1 : last])) if last else full_line(lines, number)
+    digests: dict[str, str | None] = {}
+    slow = []
+    for finding in findings:
+        if finding["kind"] in DIGESTED:
+            place = finding["file"], finding["line"]
+            text = abouts.get((*place, finding["rule"]), "") if "subject" in finding else texts.get(place) or finding.get("snippet") or finding["title"]
+            if _is_hidden(finding, text):
+                slow.append((finding["key"], text))
+            else:
+                digests[finding["key"]] = hashlib.sha256(text.encode(errors="replace")).hexdigest()[:16]
+    slow = slow[:MAX_SLOW_DIGESTS]
+    if slow:
+        # Each takes 32 MB.
+        with ThreadPoolExecutor(4) as pool:
+            digests.update(zip((key for key, _ in slow), pool.map(_slow_digest, *zip(*slow))))
+    return [{**f, "digest": digests[f["key"]]} if digests.get(f["key"]) else f for f in findings]
 
 
 # Repeats
@@ -109,12 +190,14 @@ def excluded_files(root: str, patterns: Sequence[str]) -> set[str]:
     return _excluded_files(root, patterns, ("ls-files",))
 
 
-def packages_to_look_up(root: str, excluded: set[str], index: PackageIndex | None = None, reader: LockReader | None = None) -> set[Key]:
+def packages_to_look_up(root: str, excluded: set[str], index: PackageIndex | None = None, reader: LockReader | None = None, transport: Transport = _fetch) -> set[Key]:
     """The packages whose names and versions a scan sends to OSV.dev. This itself sends nothing, unless there is an `index` to ask."""
     components = build_sbom(root, offline=True, index=index, reader=reader)["components"]
-    keys = {(c["ecosystem"], c["name"], c["version"]) for c in components if c["source"] == "registry" and c["version"] and c["file"] not in excluded}
+    keys = {(c["ecosystem"], c["name"], c["version"]) for c in components
+            if (c["source"] == "registry" or (reader and reader.lookup_unverified and c.get("registryUnverified")))
+            and c["version"] and c["file"] not in excluded}
     # As in scan_dependencies().
-    return set(sorted(keys)[: MAX_BATCHES * MAX_QUERIES])
+    return set(sorted(keys)[: source_of(transport).batches * MAX_QUERIES])
 
 
 class Osv:
@@ -123,6 +206,7 @@ class Osv:
     def __init__(self, packages: set[Key], transport: Transport):
         self.packages = packages
         self.transport = transport
+        self.source = source_of(transport)
         # When the advisories were published, by id. The scanners do not keep that.
         self.published: dict[str, str] = {}
         self._answers: dict = {}
@@ -188,11 +272,15 @@ def _dependencies(root: str, scan: "_Scan") -> dict:
     index = PackageIndex(scan.index_transport, scan.excluded) if scan.resolve_unpinned else None
     if index:
         scan.on_progress(f"Sending the names and versions of the Python packages, and of those that they need, to {INDEX_HOST} for the versions, requirements and licences…")
-    reader = LockReader()
-    packages = scan.looked_up = packages_to_look_up(root, scan.excluded, index, reader) if scan.lookup else set()
-    if packages:
+    reader = scan.reader = LockReader(lookup_unverified=scan.lookup and scan.lookup_unverified)
+    local = scan.transport if isinstance(scan.transport, Local) else None
+    transport = scan.transport or _fetch
+    packages = scan.looked_up = packages_to_look_up(root, scan.excluded, index, reader, transport) if scan.lookup else set()
+    if packages and local:
+        scan.on_progress(f"Looking up {len(packages)} package(s) in the local advisory database…")
+    elif packages:
         scan.on_progress(f"Sending the names and versions of {len(packages)} package(s) to OSV.dev to look up known vulnerabilities…")
-    osv = Osv(packages, scan.transport or _fetch)
+    osv = Osv(packages, transport)
     found = scan_dependencies(root, offline=not scan.lookup, fetch=osv, excluded=scan.excluded, index=index, reader=reader)
     bom = build_sbom(root, offline=not scan.lookup, transport=osv, index=index, reader=reader)
     by_place: dict[tuple[str, int], list[dict]] = {}
@@ -203,6 +291,12 @@ def _dependencies(root: str, scan: "_Scan") -> dict:
     findings = [_dependency_finding(f, by_place) for f in found["findings"]]
     # Both read the same files and got the same answers.
     both = {"skipped": list({(s["path"], s["reason"]): s for s in found["skipped"] + bom["skipped"]}.values()), "errors": list(dict.fromkeys(found["errors"] + bom["errors"]))}
+    if local:
+        # The scanners give their notes about the look-up this path, whatever they asked.
+        notes = [{**s, "path": "advisories"} if s["path"] == "OSV.dev" else s for s in both["skipped"]]
+        both = {"skipped": notes + local.skipped, "errors": both["errors"] + local.errors}
+        # What could not be judged does not count as healthy.
+        scan.looked_up = packages - local.unjudged.keys() - local.missing - local.late
     return {"findings": findings, **both, "components": bom["components"], "summary": found.get("summary")}
 
 
@@ -283,6 +377,9 @@ class _Scan:
     excluded: set[str] = field(default_factory=set)
     resolve_unpinned: bool = False
     index_transport: dast.Transport | None = None
+    lookup_unverified: bool = False
+    # What the dependency step parsed, for the steps after it.
+    reader: LockReader | None = None
     # The packages that OSV.dev was asked about.
     looked_up: set[Key] = field(default_factory=set)
 
@@ -293,6 +390,7 @@ STEPS = (
     (("sast",), "Analysing the source code…", lambda root, scan: scan_sast(root)),
     (("iac",), "Checking infrastructure files…", lambda root, scan: scan_iac(root)),
     (("sca", "licence"), "Reading the dependencies…", _dependencies),
+    (("supplychain",), "Checking where dependencies come from…", lambda root, scan: scan_supplychain(root, scan.reader)),
     (("crypto",), "Listing the cryptography…", _crypto),
     (("complexity",), "Measuring complexity…", lambda root, scan: scan_complexity(root)),
     (("docstrings",), "Looking for missing documentation…", lambda root, scan: scan_docstrings(root)),
@@ -319,6 +417,8 @@ def _size(root: str, excluded: set[str]) -> dict:
 def scan_everything(
     root: str,
     *,
+    security_only: bool = False,
+    lookup_unverified: bool = False,
     exclude: Sequence[str] = (),
     lookup: bool = True,
     transport: Transport | None = None,
@@ -330,12 +430,14 @@ def scan_everything(
 ) -> dict:
     """Run every scanner on the files of `root` that git tracks, as they are in the working tree, one after the other.
 
+    With `security_only`, run just the built-in security scanners, without a model or quality checks.
     `review` is the review by the model, which gives {"findings", "errors"}, or None to do without. With `lookup`, package
-    names and versions go to OSV.dev, through `transport` if there is one. A scanner that fails does not stop the others.
+    names and versions go to OSV.dev, through `transport` if there is one, which can be a Local to send nothing. A scanner that fails does not stop the others.
+    Findings of the kind sca have `exploit` when there is local data about exploitation: see advisories.py.
     With `resolve_unpinned`, the names and versions of Python packages, and of those that they need, go to the package index, through
     `index_transport` if there is one, for the versions, the requirements and the licences: see dependencies.py.
     Returns {
-        findings   identified, without repeats and the most severe first
+        findings   identified, without repeats and the most severe first. Those of DIGESTED have a `digest`, but for a few in a scan with very many
         kinds      the kinds that this scan has an answer for. Not the one of a scanner that failed. One that was turned off is among them
         errorsByKind, skippedByKind    only kinds that have any
         facts      numbers for the report
@@ -343,19 +445,22 @@ def scan_everything(
         components, assets    of the SBOM and the cryptography, None when these failed
     }
     """
-    scan = _Scan(exclude, lookup, transport, review, on_progress, excluded_files(root, exclude), resolve_unpinned, index_transport)
+    scan = _Scan(exclude, lookup, transport, review, on_progress, excluded_files(root, exclude), resolve_unpinned, index_transport, lookup_unverified)
     findings: list[dict] = []
     kinds: list[str] = []
     errors: dict[str, list[str]] = {}
     skipped: dict[str, list[dict]] = {}
     lists: dict[str, list | None] = {"components": None, "assets": None}
     summaries: dict[str, dict] = {}
+    abouts: dict[tuple[str, int, str], str] = {}
 
     def kept(items: list[dict], name: str) -> list[dict]:
         # ponytail: the scanners have no exclusions of their own, so they still read these files. A duplicated block goes by its first place.
         return [item for item in items if item[name] not in scan.excluded]
 
     for step_kinds, line, work in STEPS:
+        if security_only and step_kinds[0] not in SECURITY_KINDS:
+            continue
         if step_kinds != ("ai",) or review:
             on_progress(line)
         try:
@@ -371,6 +476,7 @@ def scan_everything(
             known = {(f["fingerprint"], f["file"]) for f in findings if f["kind"] == "secrets"}
             found = [{**f, "kind": "secrets"} if "fingerprint" in f else f for f in found if "fingerprint" not in f or (f["fingerprint"], f["file"]) not in known]
         findings += found
+        abouts.update(result.get("abouts", {}))
         if result.get("errors"):
             errors[step_kinds[0]] = list(result["errors"])
         if left_out := kept(result.get("skipped", []), "path"):
@@ -386,7 +492,14 @@ def scan_everything(
             summarise = SUMMARISE.get(step_kinds[0])
             summaries[step_kinds[0]] = summarise(found) if summarise else result["summary"]
 
-    ordered = sorted(identified(with_context(root, without_repeats(findings))), key=by_severity)
+    ordered = with_digests(root, sorted(identified(with_context(root, without_repeats(findings))), key=by_severity), abouts)
+    for kind, number in Counter(f["kind"] for f in ordered if f["kind"] in DIGESTED and "digest" not in f).items():
+        skipped.setdefault(kind, []).append({"path": "digests", "reason": f"{number} findings have no digest, so a later scan cannot tell whether their text changed"})
+    try:
+        ordered = with_exploits(ordered)
+    except Exception as err:
+        on_error(err)
+        skipped.setdefault("sca", []).append({"path": "advisories", "reason": "the local data about exploitation could not be read"})
     count = Counter()
     stored = []
     for finding in ordered:

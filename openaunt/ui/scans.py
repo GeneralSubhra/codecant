@@ -2,15 +2,16 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 
 from ..review import SEVERITIES, by_severity
-from ..scanners import antipatterns, complexity, crypto, deadcode, docstrings, duplicates, iac, sast
+from ..scanners import antipatterns, complexity, crypto, deadcode, docstrings, duplicates, iac, sast, supplychain
 from ..scanners.complexity import LONG
-from ..scanners.dependencies import RELATIONS, SECURITY_SEVERITIES, _is_permissive, _version_key
+from ..scanners.dependencies import EXTRA_LOCKS, NPM_FILES, RELATIONS, SECURITY_SEVERITIES, _is_permissive, _version_key
 from ..scanners.docstrings import RULES as DOCUMENTED
 from ..scanners.run import CONTEXT_KINDS, KINDS, finding_key, is_security
 from ..scanners.sbom import MAX_LISTED
@@ -22,7 +23,7 @@ MAX_LICENCE = 120
 OTHER_TITLE = "A finding with the same location was set aside earlier under another title."
 # The titles of the rules, from the scanners: that of a finding can name something in it.
 GROUP_TITLES = {
-    **{id: rule.title for rules in (sast.PYTHON_RULES, sast.JS_RULES, iac.RULES, crypto.RULES, antipatterns.RULES) for id, rule in rules.items()},
+    **{id: rule.title for rules in (sast.PYTHON_RULES, sast.JS_RULES, iac.RULES, supplychain.RULES, crypto.RULES, antipatterns.RULES) for id, rule in rules.items()},
     **complexity.GROUP_TITLES,
     **docstrings.GROUP_TITLES,
     **deadcode.GROUP_TITLES,
@@ -160,6 +161,9 @@ def _status(run: dict, kind: str) -> str:
     turned_off = {"ai": "scanAiReview", "sca": "scanOsvLookup"}.get(kind)
     if turned_off and not run["options"].get(turned_off, True):
         return "off"
+    if kind == "supplychain" and run["status"] == "done" and kind not in run["kinds"] and not (run.get("errorsByKind") or {}).get(kind):
+        # A scan of an earlier version, which did not have this check.
+        return "off"
     return "done" if kind in run["kinds"] else "failed"
 
 
@@ -258,6 +262,7 @@ def report(run: dict, states: dict) -> dict:
             "codeLines": size.get("codeLines"),
             "reviewed": reviewed_size(run),
             "options": run["options"],
+            "advisorySources": run.get("advisorySources"),
             "errors": run.get("errorsByKind") or ({"ai": run["errors"]} if run["errors"] else {}),
             "skipped": _skipped(run),
             "triage": shown_triage(run),
@@ -293,7 +298,8 @@ def package_of(finding: dict) -> tuple[str | None, str | None, str | None]:
     title = PACKAGE_TITLE.fullmatch(finding["title"]) if finding.get("ecosystem") is None and finding.get("version") is None else None
     if not title:
         return finding.get("ecosystem"), finding.get("package"), finding.get("version")
-    return "npm" if finding["file"].endswith("package-lock.json") else "PyPI", title[1], title[2]
+    name = finding["file"].rpartition("/")[2]
+    return EXTRA_LOCKS.get(name, "npm" if name in NPM_FILES else "PyPI"), title[1], title[2]
 
 
 def with_packages(findings: list[dict]) -> list[dict]:
@@ -438,10 +444,10 @@ def is_in(finding: dict, names: dict) -> bool:
 # What a page shows of a finding beyond its fields. All of it comes from the texts that the finding has.
 
 # The rules of the scanners explain first and then say what to do, in sentences that start with one of these words.
-ADVICE = re.compile(r"(?:\A|(?<=[.] ))(?:Add|Allow|Check|Create|Download|Give|Keep|Leave|Limit|List|Name|Parse|Pass|Put|Read|Refer|Remove|Render|Replace|Set|Turn|Use)\b")
-ADVISING = ("secrets", "sast", "iac", "crypto")
+ADVICE = re.compile(r"(?:\A|(?<=[.] ))(?:Add|Allow|Check|Commit|Create|Decode|Download|Find|Generate|Give|Install|Keep|Leave|Limit|List|Lock|Make|Name|Parse|Pass|Prefer|Put|Read|Refer|Remove|Render|Replace|Set|Ship|Turn|Use)\b")
+ADVISING = ("secrets", "sast", "iac", "supplychain", "crypto")
 # What a scanner adds to the text of the rule about one place.
-ABOUT_PLACE = re.compile(r"( Used here: .*?)?( This is in test or example code, so it is rated minor\.)?\Z", re.DOTALL)
+ABOUT_PLACE = re.compile(r"( Used here: .*?| [0-9]+ here: .*?| It is run by .*?)?( This is in test or example code, so it is rated minor\.)?\Z", re.DOTALL)
 COMPLEXITY = re.compile(r"Its cyclomatic complexity is ([0-9]+) and it is ([0-9]+) lines long\.")
 BLOCK_TITLE = re.compile(r"Duplicated block of ([0-9]+) lines")
 BLOCK_PLACES = re.compile(r"Lines ([0-9]+)-([0-9]+) are repeated at (.+?)(?: and ([0-9]+) more)?\. Blank lines, comments, imports", re.DOTALL)
@@ -465,6 +471,8 @@ def texts_of(finding: dict) -> dict:
             return {"why": why.strip(), "place": about.strip() or None, "fix": advice}
     if finding["kind"] not in ADVISING:
         return {"why": body, "place": None, "fix": None}
+    # That is the reason for the confidence, see with_details().
+    body = body.replace(sast.PROVEN, "")
     end = ABOUT_PLACE.search(body).start()
     advice = ADVICE.search(body[:end])
     start = advice.start() if advice else end
@@ -504,7 +512,8 @@ def with_affects(findings: list[dict]) -> list[dict]:
 
 
 def with_details(finding: dict) -> dict:
-    return {**finding, "rule": rule_of(finding), **texts_of(finding), "measures": measures_of(finding), "owasp": category_of(finding)}
+    confidence = {"confidenceWhy": sast.PROVEN.strip()} if finding["kind"] == "sast" and sast.PROVEN in finding["body"] else {}
+    return {**finding, "rule": rule_of(finding), **texts_of(finding), **confidence, "measures": measures_of(finding), "owasp": category_of(finding)}
 
 
 def group_with_details(group: dict) -> dict:
@@ -702,6 +711,11 @@ def _shared_numbers(a: tuple, b: tuple) -> int:
     return same.index(False) if False in same else size
 
 
+def can_compare(version: str | None, fixed: list[str]) -> bool:
+    """Whether shared_fix() can tell if one of the fixed versions of an advisory is above the one in use. Without any there is nothing to compare."""
+    return not fixed or (len(fixed) < MAX_LISTED and all(_version_key(name) for name in (version or "", *fixed)))
+
+
 def shared_fix(version: str | None, fixes: list[list[str]]) -> str | None:
     """The version that fixes all advisories, of which `fixes` has the fixed versions of each. Never one at or below the version in use.
 
@@ -741,6 +755,15 @@ def with_fixes(findings: list[dict]) -> list[dict]:
     return [{**f, "fixesAll": known[package_of(f)]} if f["kind"] == "sca" else f for f in findings]
 
 
+def epss_percent(probability: float) -> float:
+    """In percent with one decimal, rounded down, so that a comparison agrees with what is shown."""
+    return math.floor(round(probability * 1000, 6)) / 10
+
+
+def epss_text(probability: float) -> str:
+    return f"{epss_percent(probability):g}%" if probability >= 0.001 else "less than 0.1%"
+
+
 def level_of(advisory: dict) -> str | None:
     """Which of LEVELS an advisory with the fields of its finding has."""
     return "malicious" if advisory.get("malicious") else advisory.get("securitySeverity")
@@ -773,11 +796,11 @@ def with_levels(components: list[dict], findings: list[dict]) -> list[dict]:
 def package_rows(components: list[dict], states: dict, tab: str | None = None, findings: list[dict] | None = None, older: bool = False) -> list[dict]:
     """`tab` is vulnerable (with an open advisory), dismissed (all of its advisories are dismissed or false positives), conflicts (without any, but with requirements that exclude its version) or healthy (the others); None is for all.
 
-    With the `findings` of the scan, its advisories also have securitySeverity, securitySeverityBasis and cvss, and the package has the highest `level`
+    With the `findings` of the scan, its advisories also have securitySeverity, securitySeverityBasis, cvss and exploit, and the package has the highest `level`
     and, where the scan has them, the RELATION_FIELDS. `older` is as for relation_of().
     """
     relations = _relations(findings or [])
-    unknown = {"securitySeverity": None, "securitySeverityBasis": None, "cvss": None, "affects": None}
+    unknown = {"securitySeverity": None, "securitySeverityBasis": None, "cvss": None, "exploit": None, "affects": None}
     scored = {f["key"]: {name: f.get(name) for name in unknown} for f in with_affects(findings or []) if f["kind"] == "sca"}
     # The same advisories in vendored lock files, which are not among the components.
     vendored: dict[tuple, list[dict]] = {}

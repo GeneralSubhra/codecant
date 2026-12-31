@@ -24,7 +24,7 @@ BY_MODEL = ("ai", "pentest")
 MIN_SCANS = 2
 FIXED_ON_PAGE = 50
 # Where a scan says that something was left out, the names that stand for the whole repository and not for a file.
-WHOLE = ("…", "findings", "duplicated blocks", "OSV.dev")
+WHOLE = ("…", "findings", "duplicated blocks", "OSV.dev", "advisories")
 # The notes about a file that was read, where only other entries or other facts are not known. After any other note the file counts as not read.
 # ponytail: known by their words, as a scan stores nothing else. A scanner that gets a new note of this sort needs it here, and until then fewer findings count as fixed.
 READ = re.compile(
@@ -59,7 +59,7 @@ def _left_out(run: dict, kind: str) -> list[dict]:
     items = skipped.get(kind, [])
     if kind == "licence":
         # One scanner reads the packages and their licences.
-        items = [*items, *(item for item in skipped.get("sca", []) if item["path"] not in ("OSV.dev", "findings"))]
+        items = [*items, *(item for item in skipped.get("sca", []) if item["path"] not in ("OSV.dev", "advisories", "findings"))]
     return items
 
 
@@ -166,11 +166,12 @@ def _former(finding: dict, left: list[dict]) -> dict | None:
     return next((other for other in left if other["files"] & finding["files"]), None)
 
 
-def history(runs: Iterable[dict], states: dict) -> tuple[list[dict], list[dict]]:
+def history(runs: Iterable[dict], states: dict, since: dict | None = None) -> tuple[list[dict], list[dict]]:
     """The steps of one repository, one for each of its finished full scans, `runs`, the oldest first, and the findings that were fixed on the way.
 
     A step is {runId, at, branch, notAnswered, changes, after}: `changes` counts (one of CHANGES, kind, severity) and `after` (one of STANDING, kind, severity).
     After each step the open findings are those before it, with the ones that are starting, new, reappeared, rerated or reclassified and without the others in CHANGES.
+    With `since`, that gets the time from which on each finding that is open at the end was, by key. Another version of a package with the same advisory is no new finding.
     """
     known: dict[str, dict] = {}
     # What each known finding is after the scans so far: open, test (in test code, which does not count as open), aside or gone.
@@ -216,6 +217,7 @@ def history(runs: Iterable[dict], states: dict) -> tuple[list[dict], list[dict]]
                 now[key] = "test"
                 continue
             now[key] = "open"
+            finding["since"] = former["since"] if before == "open" else place["at"]
             if before == "test":
                 note("reclassified", finding)
             elif before == "gone":
@@ -255,6 +257,8 @@ def history(runs: Iterable[dict], states: dict) -> tuple[list[dict], list[dict]]
                 "after": Counter([*(("open", *about) for about in still_open.values()), *(("unconfirmed", *about) for key, about in still_open.items() if key not in here)]),
             }
         )
+    if since is not None:
+        since |= {key: known[key]["since"] for key, state in now.items() if state == "open"}
     return steps, fixed
 
 

@@ -144,11 +144,12 @@ class ActionTest(unittest.TestCase):
                 self.assertRegex(option, r"^--hash=sha256:[0-9a-f]{64}$")
         versions = dict(requirement.split("==") for requirement in entries)
         self.assertEqual(len(versions), len(entries))
-        (dependency,) = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["dependencies"]
-        name, low, high = re.fullmatch(r"([a-z0-9-]+)>=([\d.]+),<([\d.]+)", dependency).groups()
+        dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["dependencies"]
         number = lambda version: tuple(map(int, version.split(".")))
-        self.assertLessEqual(number(low), number(versions[name]))
-        self.assertLess(number(versions[name]), number(high))
+        for dependency in dependencies:
+            name, low, high = re.fullmatch(r"([a-z0-9-]+)>=([\d.]+),<([\d.]+)", dependency.lower()).groups()
+            self.assertLessEqual(number(low), number(versions[name]))
+            self.assertLess(number(versions[name]), number(high))
 
     def test_the_lock_takes_the_wheels_of_supported_runners(self):
         runs_on = runpy.run_path(str(ROOT / "action" / "lock.py"))["runs_on"]

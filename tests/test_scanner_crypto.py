@@ -252,6 +252,7 @@ class ScanTest(unittest.TestCase):
         result = self.scan(files)
         self.assertEqual([a["file"] for a in result["assets"]], ["a.js", "a.key", "a.py", "a.py"])
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.py", 3)])
+        self.assertEqual(result["skipped"], [{"path": "a.js", "reason": "1 finding(s) suppressed by an ignore comment"}, {"path": "a.py", "reason": "1 finding(s) suppressed by an ignore comment"}, {"path": "a.key", "reason": "1 finding(s) suppressed by an ignore comment"}])
 
     def test_key_and_certificate_files(self):
         def pem(label):
@@ -445,7 +446,7 @@ class HostileInputTest(unittest.TestCase):
                 scanned = js_source(text)
                 if scanned:
                     with contextlib.suppress(docstrings.TooManySteps):
-                        crypto._add("a.js", [text], list(crypto.js_uses(scanned)), {"assets": [], "findings": []})
+                        crypto._add("a.js", [text], list(crypto.js_uses(scanned)), {"assets": [], "findings": [], "skipped": []})
                 self.assertLess(time.monotonic() - start, 40, unit)
 
     def test_nested_imports_take_a_limited_time(self):

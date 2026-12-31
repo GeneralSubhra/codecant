@@ -20,13 +20,14 @@ const RUN_NAMES = {
 };
 const isFullScan = ({ did }) => ['full', 'full_ai'].includes(did);
 // In the order of the cards in the report of a scan.
-const SECURITY_KINDS = ['sast', 'secrets', 'iac', 'sca', 'crypto', 'licence'];
+const SECURITY_KINDS = ['sast', 'secrets', 'iac', 'sca', 'supplychain', 'crypto', 'licence'];
 const QUALITY_KINDS = ['antipattern', 'docstrings', 'complexity', 'duplicates', 'deadcode'];
 const FINDING_KINDS = {
   sast: 'Static analysis',
   secrets: 'Exposed secrets',
   iac: 'Infrastructure as code',
   sca: 'Vulnerable dependencies',
+  supplychain: 'Supply chain',
   crypto: 'Weak cryptography',
   licence: 'Restrictive licences',
   ai: 'AI review findings',
@@ -658,6 +659,7 @@ function runFacts(run) {
     ['Finished', run.finishedAt ? fullTime(run.finishedAt) : '—'],
     ['Started', fullTime(run.startedAt)],
     ['Duration', run.finishedAt ? plural(seconds, 'second') : '—'],
+    isFullScan(run) && 'scanOsvLookup' in options && ['Vulnerabilities', !options.scanOsvLookup ? 'Not looked up' : run.advisorySources ? `Looked up in the local database, ${sourcesText(run.advisorySources)}` : 'Looked up at OSV.dev'],
     isFullScan(run) && ['AI review', run.usedModel ? 'Included' : options.scanAiReview === false ? 'Not part of this scan' : 'Asked for, without an answer'],
     run.kind === 'review' && run.usedModel && options.model && ['Model', modelText({ ...options, provider: run.provider })],
     run.usedModel && options.securityOnly && ['Scope', 'Security only'],
@@ -913,7 +915,7 @@ function overviewPage(ctx) {
         widget(
           'Quality gates',
           r.scanned > 0 && ['Open the results', '#/quality-gates'],
-          r.scanned ? [factList([...['passed', 'failed'].map((status) => [GATE_STATUSES[status], h('a', { href: `#/quality-gates?${queryOf({ status, newest: 'true' })}` }, number(gates[status]))]), ['No result', number(gates.none)]]), note('Of the newest finished scan of each repository.'), gates.failedIn.length > 0 && small('Repositories with failed gates', [{ label: 'Repository', class: 'path', cell: (p) => bdi(p.repoName) }, { label: 'Result', class: 'tight', cell: (p) => gateBadge(p.repoId, p.runId, { ...p, gateStatus: 'failed' }) }], gates.failedIn)] : note(nothing),
+          r.scanned ? [factList([...['passed', 'failed', 'not_judged'].map((status) => [GATE_STATUSES[status], h('a', { href: `#/quality-gates?${queryOf({ status, newest: 'true' })}` }, number(gates[status]))]), ['No result', number(gates.none)]]), note('Of the newest finished scan of each repository.'), gates.failedIn.length > 0 && small('Repositories with failed gates', [{ label: 'Repository', class: 'path', cell: (p) => bdi(p.repoName) }, { label: 'Result', class: 'tight', cell: (p) => gateBadge(p.repoId, p.runId, { ...p, gateStatus: 'failed' }) }], gates.failedIn)] : note(nothing),
         ),
         widget(
           'Test coverage',
@@ -972,8 +974,10 @@ function overviewPage(ctx) {
   ctx.page.append(loaded(ctx, () => ctx.get('/api/overview?details=true'), render));
 }
 
+/** Downloads what the CISA list and EPSS say. The next scan puts it into its findings. */
+const EXPLOIT_COMMAND = 'openaunt advisories update';
 const HOT_LEVELS = ['critical', 'high', 'medium', 'low'];
-const HOT_KINDS = ['secrets', 'sca', 'sast', 'iac', 'crypto', 'ai', 'pentest', 'web'];
+const HOT_KINDS = ['secrets', 'sca', 'sast', 'iac', 'supplychain', 'crypto', 'ai', 'pentest', 'web'];
 const hotHref = (filters) => `#/hotlist?${queryOf(filters)}`;
 
 /** Of the severities those that some have, and critical, whose 0 says something too. */
@@ -984,8 +988,8 @@ function hotItem(row) {
   const { finding } = row;
   const item = { ...findingItem(finding), id: row.id, keys: finding.key ? [finding.key] : [], row };
   if (row.kind !== 'sca' || !finding.advisory) return { ...item, about: item };
-  const { advisory: id, fixedVersions: fixed, malicious, body, affects, dev, file, line, aliases, key, cvss, securitySeverity, securitySeverityBasis, fixesAll, relation, relationBasis, introducedBy, introducedByMore, path, pathMore, resolved } = finding;
-  const found = { id, aliases, summary: body.split('\n')[0], fixed, malicious, key, state: 'open', cvss, securitySeverity, securitySeverityBasis, affects };
+  const { advisory: id, fixedVersions: fixed, malicious, body, affects, dev, file, line, aliases, key, cvss, exploit, securitySeverity, securitySeverityBasis, fixesAll, relation, relationBasis, introducedBy, introducedByMore, path, pathMore, resolved } = finding;
+  const found = { id, aliases, summary: body.split('\n')[0], fixed, malicious, key, state: 'open', cvss, exploit, securitySeverity, securitySeverityBasis, affects };
   const about = packageItem({ ecosystem: finding.ecosystem, name: finding.package, version: finding.version, file, line, dev, relation, relationBasis, introducedBy, introducedByMore, path, pathMore, resolved, conflict: finding.conflict, malicious, level: malicious ? 'malicious' : securitySeverity, fixedVersion: fixesAll.version, vulnerabilities: fixesAll.advisories, advisories: [found] });
   return { ...item, about };
 }
@@ -1046,7 +1050,7 @@ function hotlistPage(ctx) {
     { label: 'Rank', class: 'number', cell: ({ row }) => number(row.rank) },
     { label: 'Priority', class: 'number', cell: ({ row }) => h('strong', null, number(row.score)) },
     { label: 'Severity', class: 'tight', cell: ({ row }) => findingBadge(row.finding) },
-    { label: 'Finding', class: 'name rule', cell: ({ name, finding, row }) => [h('strong', null, name), ' ', verdictBadge(finding), h('small', null, LISTED_KINDS[row.kind]), olderNote(row.kind, row.source), resolvedNote(finding)] },
+    { label: 'Finding', class: 'name rule', cell: ({ name, finding, row }) => [h('strong', null, name), ' ', finding.exploit?.kev && [badge('exploited', 'Known exploited'), ' '], verdictBadge(finding), h('small', null, LISTED_KINDS[row.kind]), olderNote(row.kind, row.source), resolvedNote(finding)] },
     { label: 'Repository', class: 'path', cell: ({ row }) => [row.repoId ? h('a', { href: `#/repos/${row.repoId}` }, bdi(row.repoName)) : '—', branchBelow(repos.get(row.repoId)?.trackedBranch), row.environment === 'production' && h('small', { class: 'below' }, ENVIRONMENTS.production)] },
     { label: 'Location', class: 'path mono', cell: ({ finding, row }) => (row.kind === 'web' ? bdi(finding.file) : place(finding)) },
     { label: 'Details', quiet: true, class: 'end', cell: (item) => detailsButton(item, item.name, () => list.show(item)) },
@@ -1063,7 +1067,7 @@ function hotlistPage(ctx) {
           h('div', { class: 'stats' }, shownWords(Object.fromEntries(choices.severity.map((c) => [c.value, c.count]))).map((word) => statLink(wordBadge(word, SEVERITY_NAMES[word]), number(count(choices, 'severity', word)), hotHref({ severity: word }))), figure('Repositories covered', `${number(scanned)} of ${number(registered)}`, 'with a finished full scan')),
           h('ul', { class: 'chips kind-links', 'aria-label': 'Findings by kind' }, HOT_KINDS.filter((kind) => count(choices, 'kind', kind)).map((kind) => h('li', null, h('a', { class: 'chip', href: hotHref({ kind }) }, LISTED_KINDS[kind], ' ', h('strong', null, number(count(choices, 'kind', kind))), kind === 'sca' && (count(choices, 'kind', kind) === 1 ? ' advisory' : ' advisories'))))),
         ],
-        h('p', { class: 'muted' }, 'Open security findings of the tracked branch of each repository and of all sites, the most urgent first.The details of each show what its priority is made of. The priority does not include how likely an attack is, whether attacks were seen elsewhere, or whether the code is reached: OpenAunt has no data about these.'),
+        h('p', { class: 'muted' }, 'Open security findings of the tracked branch of each repository and of all sites, the most urgent first. The details of each show what its priority is made of. Known and likely exploitation of a vulnerable package counts when the scan had local data about it, which ', h('code', null, EXPLOIT_COMMAND), ' downloads. Whether the code is reached is not known and does not count.'),
         scalesNote(),
       ]),
     );
@@ -1102,7 +1106,7 @@ function hotlistPage(ctx) {
     return [
       panelHead(about, 'open', [states && states.buttons(() => [item], true, Boolean(shown.advisories)), h('a', { class: 'button', href }, label)]),
       scoreSection(row),
-      kind === 'pentest' ? auditSections(ctx, about) : shown.advisories ? packageSections(about, states) : findingSections(ctx, about, states),
+      kind === 'pentest' ? auditSections(ctx, about) : shown.advisories ? packageSections(ctx, about, states) : findingSections(ctx, about, states),
     ];
   };
   const find = async (id) => {
@@ -1154,6 +1158,40 @@ function language(name) {
 }
 
 const languageColumn = { label: 'Language',class: 'tight', cell: (r) => [language(r.language), h('small', { class: 'below' }, formatSize(r.sizeKb))] };
+/** The security score of a scan: see ../score.py. Without the whole answer of the scan there is none. */
+const scoreBadge = ({ score, grade }) => (score === null ? badge('incomplete') : badge(`grade-${grade}`, `${number(score)} of 100, ${grade}`));
+
+/** What took points away from the security score, or why there is no score. `scans` are those of the branch, the newest first. */
+function securityScoreSection({ security }, scans) {
+  const { score, grade, items, missing } = security;
+  const lost = items.reduce((sum, { points }) => sum + points, 0);
+  const points = (value) => h('td', { class: 'number' }, value ? `−${number(value)}` : '0');
+  const scored = scans.filter((s) => s.status === 'done' && !s.scope).reverse();
+  const known = scored.filter((s) => s.security.score !== null);
+  return [
+    h('div', { class: 'section-head' }, h('h2', null, 'Security score'), scoreBadge(security)),
+    h(
+      'div',
+      { class: 'card pad score-card' },
+      score === null
+        ? [h('p', null, h('strong', null, 'Incomplete: there is no score, because this scan does not have the whole answer.')), h('ul', null, missing.map(({ kind, why }) => h('li', null, kind && `${LISTED_KINDS[kind]}: `, why))), lost > 0 ? h('p', null, `What was found so far takes ${plural(lost, 'point')} away already:`) : h('p', null, 'Nothing was found in what was checked, which says nothing about the rest.')]
+        : h('p', null, `${number(score)} of 100, grade ${grade}. `, lost ? 'Points were taken away for:' : 'No security finding is open.'),
+      items.length > 0 &&
+        h(
+          'table',
+          { class: 'fact-table score' },
+          h('caption', { class: 'visually-hidden' }, 'What takes points away from the security score'),
+          h('tbody', null, items.map((item) => h('tr', null, h('th', { scope: 'row' }, item.reason), points(item.points)))),
+          score !== null && h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, 'Security score'), h('td', { class: 'number' }, h('strong', null, number(score))))),
+        ),
+      h('p', { class: 'muted' }, 'From the open security findings of this scan, licences to check among them, but not those in test code. The grade follows the rules and the levels of the assessment reports: a high CVSS score raises the level of a package. A is 100, B 80 to 99, C 60 to 79, D 40 to 59, E 20 to 39 and F below 20. A scan that left something out has 99 at most. Generated and minified files, findings that an openaunt:ignore comment leaves out, and what the format of a lock file cannot say cost nothing, but are always listed. Pictures and other binary files cost nothing and are not listed. Critical findings about the quality of the code are not in the score, also those of the AI review. The audits and the web checks are only in an assessment.'),
+    ),
+    known.length > 1 &&
+      barChart('Security score of each scan, with the findings that are open now', known.map((s) => ({ label: new Date(timeOf(s)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), name: `${new Date(timeOf(s)).toLocaleString()}, grade ${s.security.grade}` })), [{ name: 'Score', values: known.map((s) => s.security.score) }], 100),
+    known.length > 1 && known.length < scored.length && h('p', { class: 'muted' }, `${plural(scored.length - known.length, 'scan')} without a score ${scored.length - known.length === 1 ? 'is' : 'are'} not in the chart.`),
+  ];
+}
+
 /** The columns about the full scans of a repository. One of GitHub that was not opened has no id, and none of this. */
 const scanColumns = [
   {
@@ -1169,7 +1207,7 @@ const scanColumns = [
         scan && h('div', null, gateBadge(id, scan.runId, scan) ?? h('small', { class: 'muted' }, 'No gate result')),
       ],
   },
-  { label: 'Open findings', class: 'counts', cell: ({ latestScan: scan }) => scan && (SEVERITIES.some((s) => scan.counts[s]) ? tallyBadges(scan.tally) : scan.errorCount ? 'None in what was checked' : 'None') },
+  { label: 'Open findings', class: 'counts', cell: ({ latestScan: scan }) => scan && [SEVERITIES.some((s) => scan.counts[s]) ? tallyBadges(scan.tally) : scan.errorCount ? 'None in what was checked' : 'None', h('div', { class: 'tally' }, 'Security score: ', scoreBadge(scan.security))] },
 ];
 const scanButton = (r, start) => h('button', { class: 'small', type: 'button', 'aria-haspopup': 'dialog', disabled: r.missing || r.scanState === 'running', title: 'Start a full scan, without the AI review', click: () => start(r) }, 'Scan', hiddenText([' ', bdi(r.name)]));
 
@@ -1419,11 +1457,35 @@ function localChanges(ai) {
 const switchInput = (props) => h('input', { type: 'checkbox', role: 'switch', ...props });
 const RESOLVE_LABEL = 'Resolve unpinned Python requirements';
 
+const agoText = (days) => (days === 0 ? 'today' : `${plural(days, 'day')} ago`);
+/** How old the data of a scan was that used the local database. */
+const sourcesText = (sources) => {
+  const oldest = Math.max(...sources.map(({ ageDays }) => ageDays), 0);
+  return sources.length ? `which was updated ${oldest ? `${plural(oldest, 'day')} before the scan` : 'on the day of the scan'} (${sources.map(({ name }) => ({ kev: 'CISA KEV', epss: 'EPSS' })[name] ?? name).join(', ')})` : 'which had no data for it';
+};
+/** What the local database has and how old it is, in a sentence for a choice. */
+async function localDatabase(ctx) {
+  const { ecosystems, oldDays } = await ctx.get('/api/advisories');
+  const known = ecosystems.filter((e) => e.updated);
+  const link = h('a', { href: '#/settings' }, 'Settings page');
+  if (!known.length) return ['The database is empty. Download it on the ', link, ' first.'];
+  const age = Math.max(...known.map((e) => e.ageDays));
+  return [`It has ${known.map((e) => e.name).join(', ')}. The oldest part was updated ${agoText(age)}. `, age >= oldDays && [h('strong', null, 'That is old. '), 'Update it on the ', link, '.']];
+}
+
 /** The switches for the three settings of a full scan of `repo`: {fields, values(), showLookups(preview)}. `changed` is called after each change. */
-function scanSwitches(ctx, repo, { scanAiReview, scanOsvLookup, scanResolveUnpinned }, changed) {
+function scanSwitches(ctx, repo, { scanAiReview, scanOsvLookup, scanLocalAdvisories, scanResolveUnpinned }, changed) {
   const ai = switchInput({ checked: scanAiReview, 'aria-describedby': 'ai-hint', change: changed });
-  const osv = switchInput({ checked: scanOsvLookup, 'aria-describedby': 'osv-hint', change: changed });
-  const osvHint = h('small', { id: 'osv-hint', class: 'muted' }, 'Sends the names and versions of the packages in the lock files, to look up known vulnerabilities.');
+  let lookup = !scanOsvLookup ? 'off' : scanLocalAdvisories ? 'local' : 'osv';
+  const choice = (value, label) =>
+    radio('lookup', value, label, value === lookup, () => {
+      lookup = value;
+      changed();
+    });
+  const localText = `Sends nothing for this. "${RESOLVE_LABEL}" still asks pypi.org when it is on. `;
+  const local = h('small', { class: 'muted' }, localText);
+  localDatabase(ctx).then((text) => local.replaceChildren(...nodes([localText, text])), () => {});
+  const osvHint = h('small', { class: 'muted' }, 'Sends the names and versions of the packages in the lock files, to look up known vulnerabilities.');
   const resolve = switchInput({ checked: scanResolveUnpinned, 'aria-describedby': 'resolve-hint resolve-private', change: changed });
   const requests = h('span');
   /** How many packages each of the two would send, from the preview of a scan. */
@@ -1440,8 +1502,7 @@ function scanSwitches(ctx, repo, { scanAiReview, scanOsvLookup, scanResolveUnpin
     fields: [
       h('label', { class: 'check' }, ai, 'Include the AI review'),
       h('small', { id: 'ai-hint', class: 'muted' }, aiNote(ctx, (place) => `Sends the files to ${place}, which can cost money. Without it the scan needs no API key.`, repo.id)),
-      h('label', { class: 'check' }, osv, 'Check dependencies against OSV.dev'),
-      osvHint,
+      h('fieldset', { class: 'lookup' }, h('legend', null, 'Look up known vulnerabilities of the dependencies'), choice('off', 'Do not look them up'), choice('osv', 'At OSV.dev'), osvHint, choice('local', 'In the database on this computer'), local),
       h('label', { class: 'check' }, resolve, RESOLVE_LABEL),
       h(
         'small',
@@ -1456,7 +1517,7 @@ function scanSwitches(ctx, repo, { scanAiReview, scanOsvLookup, scanResolveUnpin
         'when a file with dependencies or a pip or uv configuration in the repository names another package index, nothing is sent or resolved for the whole repository. An index that is set only elsewhere is not seen, such as in a Dockerfile, a CI configuration, setup.cfg or your own pip settings. The names of private packages would then go to the public index, so do not switch this on for such a project.',
       ),
     ],
-    values: () => ({ scanAiReview: ai.checked, scanOsvLookup: osv.checked, scanResolveUnpinned: resolve.checked }),
+    values: () => ({ scanAiReview: ai.checked, scanOsvLookup: lookup !== 'off', scanLocalAdvisories: lookup === 'local', scanResolveUnpinned: resolve.checked }),
   };
 }
 
@@ -1896,6 +1957,7 @@ function repoHome(ctx, repo, toolbar) {
       h('div', { class: 'section-head' }, h('h2', null, 'Latest scan'), latest && h('span', { class: 'muted' }, h('a', { href: scanHref(repo.id, latest.runId) }, 'Open the report'), ' · finished ', fullTime(timeOf(latest)), ' · ', scanBranch(latest), latest.commit && [' at ', h('code', null, latest.commit.slice(0, 7))])),
       latest?.errorCount > 0 && h('div', { class: 'warning' }, h('strong', null, 'Part of this scan failed, so problems may have been missed.'), ' ', h('a', { href: scanHref(repo.id, latest.runId) }, 'Open it to see its errors')),
       scanStats(report),
+      latest && securityScoreSection(latest, scans),
       !latest && h('p', { class: 'muted' }, 'No whole scan of this branch has finished yet: a scan checks every tracked file on this computer for security and quality problems. If you want, an AI model reviews them too.'),
       running && followScan(ctx, repo.id, running.runId, refresh),
       h('div', { class: 'section-head' }, h('h2', null, 'All scans of this branch'), h('span', { class: 'muted' }, plural(scans.length, 'scan'))),
@@ -2592,8 +2654,13 @@ function scanPage(ctx) {
     await refresh();
   };
   const downloads = [
-    ['Findings, HTML', `/api/report?${queryOf({ repo: repoId, format: 'html' })}`, 'openaunt-report.html'],
-    ['Findings, Markdown', `/api/report?${queryOf({ repo: repoId, format: 'md' })}`, 'openaunt-report.md'],
+    ['This scan, HTML', `/api/repos/${repoId}/scans/${runId}/export?format=html`, 'openaunt-scan.html'],
+    ['This scan, JSON', `/api/repos/${repoId}/scans/${runId}/export?format=json`, 'openaunt-scan.json'],
+    ['This scan, SARIF', `/api/repos/${repoId}/scans/${runId}/export?format=sarif`, 'openaunt-scan.sarif'],
+    ['Packages of this scan with VEX, CycloneDX', `/api/repos/${repoId}/scans/${runId}/export?format=cyclonedx`, 'openaunt-vex.cdx.json'],
+    ['Decisions about vulnerabilities, OpenVEX', `/api/repos/${repoId}/scans/${runId}/export?format=openvex`, 'openaunt-vex.openvex.json'],
+    ['Current findings, HTML', `/api/report?${queryOf({ repo: repoId, format: 'html' })}`, 'openaunt-report.html'],
+    ['Current findings, Markdown', `/api/report?${queryOf({ repo: repoId, format: 'md' })}`, 'openaunt-report.md'],
     ['Packages (SBOM), CycloneDX', `/api/sbom/export?repo=${repoId}`, 'openaunt-sbom.cdx.json'],
     ['Cryptography (CBOM), CycloneDX', `/api/cbom/export?repo=${repoId}`, 'openaunt-cbom.cdx.json'],
   ].map(([label, path, usual]) => h('button', { type: 'button', click: action(() => download(path, usual)) }, label));
@@ -2604,7 +2671,7 @@ function scanPage(ctx) {
       { class: 'toolbar' },
       h('a', { href: runHref({ repoId, runId }) }, 'Scan log'),
       refreshButton(refresh),
-      menu('Download report', downloads, printButton(() => ({ report: 'findings', id: repoId }), '', 'Findings, print view'), h('small', { class: 'muted' }, 'The findings are the current ones of the tracked branch, which later runs can have changed. The other two files come from the newest completed scan of that branch. ', PRINT_HINT)),
+      menu('Download report', downloads, printButton(() => ({ report: 'findings', id: repoId }), '', 'Current findings, print view'), h('small', { class: 'muted' }, '"This scan" is what this scan found. In HTML and SARIF without what was set aside or is in test code; in JSON with it. In VEX a false positive is a decision, as are those in .openaunt-vex.json. A dismissal is none, whatever its reason: the vulnerability stays "in triage". The current findings are those of the tracked branch, which later runs can have changed. The SBOM and the CBOM come from the newest completed scan of that branch. ', PRINT_HINT)),
     ),
   );
   const render = ({ repo, scan, kinds, totals, summaries, vulnerable, config, result }) => {
@@ -3000,7 +3067,7 @@ function funnelSteps({ found, testCode, open, judged, notFalsePositive, severe }
 }
 
 /** The numbers above the packages, or above the duplicated blocks. */
-function kindFigures(kind, { summaries: { duplicates }, vulnerable }, { lookedUp }) {
+function kindFigures(kind, { scan: { advisorySources }, summaries: { duplicates }, vulnerable }, { lookedUp }) {
   if (kind === 'duplicates') {
     return [
       h('div', { class: 'stats' }, figure('Duplicated lines', number(duplicates.linesAllCopies), 'in all copies'), figure('Duplicated blocks', number(duplicates.blocks), 'open, each in two or more places'), figure('Lines counted once', number(duplicates.linesOneCopy), 'one copy of each block'), figure('Lines too many', number(duplicates.lines), 'in the copies after the first one of each block')),
@@ -3011,6 +3078,7 @@ function kindFigures(kind, { summaries: { duplicates }, vulnerable }, { lookedUp
   return [
     h('p', { class: 'vulnerable-count' }, h('strong', null, `${vulnerableText(vulnerable)} in this scan`)),
     h('div', { class: 'stats' }, Object.keys(LEVELS).map((level) => figure(levelBadge(level), number(vulnerable.byLevel[level]), 'packages'))),
+    advisorySources && h('p', { class: 'muted' }, `These are from the local database, ${sourcesText(advisorySources)}. What was published later is missing here.`),
     h('p', { class: 'muted' }, 'A vulnerable package is a version with at least one open advisory. It counts once, under its highest severity, whatever number of lock files has it, and a malicious one only as that. An advisory counts once for each lock file with the package. Development packages keep the severity of their advisory.'),
   ];
 }
@@ -3352,7 +3420,7 @@ function kindPage(ctx) {
       isInTests() && rows.length > 0 && h('p', { class: 'muted' }, 'These are in test, fixture or example folders and files, by their path. They are not in the number of open findings, and the quality gates count them only when told to. Nothing here says that they are false: only where they are.'),
       isInTests() && rows.length > 0 && kind === 'secrets' && h('p', { class: 'warning' }, 'A real key can be in a test file. These look like made-up ones: check that, and revoke any that works. Secrets in test files that do not look made up are under "Exposed".'),
       errors.length > 0 && h('div', { class: 'warning' }, h('strong', null, 'This check failed in whole or in part, so problems may have been missed.'), h('ul', null, errors.map((error) => h('li', null, error)))),
-      data.lookedUp === false && h('p', { class: 'warning' }, 'Vulnerabilities were not looked up in this scan, so a package under "Healthy packages" can have some. Start a new scan with "Check dependencies against OSV.dev" switched on.'),
+      data.lookedUp === false && h('p', { class: 'warning' }, 'Vulnerabilities were not looked up in this scan, so a package under "Healthy packages" can have some. Start a new scan that looks them up at OSV.dev or in the local database.'),
       kind === 'licence' && list.view.tab === 'healthy' && !scan.options.scanResolveUnpinned && h('p', { class: 'muted' }, 'Python lock files record no licences, so their packages are here without one.'),
       bulkBar(),
       canExpand &&
@@ -3383,7 +3451,7 @@ function kindPage(ctx) {
     const changing = item.keys.length > 0 && [stateButtons(() => [item], state === 'open'), issueButton(item)];
     return [
       panelHead(about, state, changing),
-      kind === 'sca' ? packageSections(about, states) : kind === 'licence' ? licenceSections(ctx, path, about) : findingSections(ctx, about, states),
+      kind === 'sca' ? packageSections(ctx, about, states) : kind === 'licence' ? licenceSections(ctx, path, about) : findingSections(ctx, about, states),
     ];
   };
   const panel = {
@@ -3394,10 +3462,12 @@ function kindPage(ctx) {
   };
 
   const figures = h('div', { class: 'figures' });
+  // Not in what a refresh fills again, so that it stays open.
+  const graph = kind === 'sca' && graphSection(ctx, { repoId, runId });
   const filters = listFilters(source.tabs, source.onlyDismiss ? 'package version' : 'finding', () => list);
   const list = explorer(ctx, { label: title, tabs: source.tabs.map((tab) => ({ ...tab, tools: () => filters.el })), get, render, panel });
   head.append(h('div', { class: 'toolbar' }, list.search, refreshButton(list.refresh)));
-  ctx.page.append(...nodes([figures, list.content, states.dialogs, issue.dialog, triage]));
+  ctx.page.append(...nodes([figures, graph, list.content, states.dialogs, issue.dialog, triage]));
   list.refresh();
 }
 
@@ -3468,11 +3538,19 @@ function findingSections(ctx, { repo, scan, item: { finding } }, states) {
     ]),
     !onSite && h('div', { class: 'code-head' }, h('span', { class: 'mono' }, place(finding)), address && external(address, 'View on GitHub')),
     !onSite && code,
+    finding.trace?.length > 0 && [
+      h('h3', null, 'Path of the data to this place'),
+      h('ol', { class: 'timeline' }, finding.trace.map((at, i, { length }) => {
+        const link = githubAddress(repo, scan.commit, at.file, at.line);
+        return h('li', null, h('strong', null, i === 0 ? 'Source' : i === length - 1 ? 'Dangerous call' : `Step ${i + 1}`), ' ', h('span', { class: 'mono' }, place(at)), h('div', { class: 'finding-body' }, at.what), codeToggle(ctx, repo.id, at, scan.runId), link && [' ', external(link, 'View on GitHub')]);
+      })),
+    ],
     h('h3', null, 'Why it matters'),
     text(finding.why ?? finding.body),
     finding.place && text(finding.place),
     factTable('About the finding', [
       ['Severity', findingBadge(finding)],
+      finding.confidence && ['Evidence', EVIDENCE[finding.confidence], (finding.confidenceWhy || finding.confidence === 'high') && h('small', { class: 'below' }, finding.confidenceWhy ?? TRACED)],
       finding.rule && ['Rule', h('span', { class: 'mono' }, finding.rule)],
       finding.cwe ? ['Weakness', weakness(finding.cwe)] : ['Category', capital(finding.category)],
       finding.owasp && ['OWASP Top 10', finding.owasp],
@@ -3492,7 +3570,22 @@ const LEVEL_BASIS = {
   none: 'The advisory has neither a CVSS 3 score nor a label.',
 };
 
-function packageSections({ item }, states) {
+/** As epss_text() in ../scans.py: rounded down. */
+const epssText = (probability) => (probability < 0.001 ? 'less than 0.1%' : percentText(Math.floor(Number((probability * 1000).toFixed(6))) / 10));
+
+/** What the scan knew about attacks on a vulnerability. */
+function exploitRows(exploit) {
+  if (!exploit) return [['Exploitation', 'Not known: this scan had no local data about it. ', h('code', null, EXPLOIT_COMMAND), ' downloads the data, and the next scan uses it.']];
+  const { kev, epss, percentile, asOf } = exploit;
+  if (!kev && epss === null) return [['Exploitation', `No data for this advisory, as of ${asOf}: it has no CVE id, or neither the CISA list nor EPSS has it.`]];
+  return [
+    ['Known exploited', kev ? [badge('exploited', 'Yes'), ` In the CISA list since ${kev.added}.`, kev.due && ` US agencies had to act by ${kev.due}.`, kev.ransomware && ' Ransomware campaigns have used it.'] : 'Not in the CISA list, which does not have every attack.'],
+    ['Probability of exploitation', epss === null ? 'EPSS has no score for it.' : [`${epssText(epss)} within 30 days, as EPSS estimates it`, percentile !== null && `, which is higher than for ${percentText(Math.floor(percentile * 100))} of all vulnerabilities`, '.']],
+    ['Data as of', asOf],
+  ];
+}
+
+function packageSections(ctx, { repo, scan, item }, states) {
   const body = h('div', { id: 'package' });
   const one = (a) =>
     h(
@@ -3505,6 +3598,7 @@ function packageSections({ item }, states) {
         a.cvss && ['CVSS score', `${a.cvss.score.toFixed(1)} (CVSS ${a.cvss.version})`],
         a.cvss && ['CVSS vector', h('code', null, a.cvss.vector)],
         ['Severity', LEVEL_BASIS[a.securitySeverityBasis] ?? 'This scan recorded none. A new scan does.'],
+        ...exploitRows(a.exploit),
       ]),
       h('p', null, a.fixed.length ? ['Fixed in ', bdiList(a.fixed)] : 'No fixed version is known.'),
       decision(a),
@@ -3525,8 +3619,305 @@ function packageSections({ item }, states) {
   const { el, select: choose } = tabList('About this package', [{ id: 'vulnerabilities', label: 'Vulnerabilities' }, { id: 'fix', label: 'Recommended fix' }], body, change);
   choose('vulnerabilities');
   change('vulnerabilities');
-  return [resolvedNote(item), relationSection(item), el, body];
+  return [resolvedNote(item), relationSection(item), item.version && graphSection(ctx, { repoId: repo.id, runId: scan.runId }, item), el, body];
 }
+
+// Which package needs which
+
+/** What is drawn at most, and the size of a node with the room around it. */
+const GRAPH = { most: 60, roots: 20, width: 220, height: 46, across: 290, down: 60, letters: 27 };
+const GRAPH_STATUSES = {
+  not_recorded: 'This lock file does not record which package needs which, or none of its packages needs another. So there is nothing to draw.',
+  older: 'This scan is from before OpenAunt stored which package needs which. Start a new scan to see the graph.',
+};
+const packageId = ({ ecosystem, name, version }) => [ecosystem, name, version].join('|');
+const shorten = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
+
+/** What of a graph is shown: {drawn: Set, lines, gaps, targets, left}, with `lines` as the shown needs of each node, `gaps` as the number of packages that a line leaves out, by `<from>-<to>`, and `left` as sentences about the rest. `opened` are the nodes of which all needs are wanted. */
+function graphPart({ nodes: all, moreNodes, targets, moreTargets }, chosen, opened) {
+  const drawn = new Set();
+  const left = moreNodes ? [`${plural(moreNodes, 'package')} of this lock file, which is too large for one page. All are in the list of packages.`] : [];
+  const wanted = targets.filter(({ node }) => chosen === null || node === chosen);
+  const shown = [];
+  for (const target of wanted) {
+    // Of the first one those ways that fit, and the others only with all of them.
+    const fits = (paths) => new Set([...drawn, ...paths.flatMap((path) => path.nodes)]).size <= GRAPH.most;
+    const paths = shown.length ? target.paths : target.paths.filter((_, i, all) => fits(all.slice(0, i + 1)));
+    if (!fits(paths)) continue;
+    shown.push({ ...target, paths, morePaths: target.morePaths + target.paths.length - paths.length });
+    paths.forEach((path) => path.nodes.forEach((i) => drawn.add(i)));
+  }
+  if (targets.length === 0) {
+    const needed = new Set(all.flatMap((node) => node.needs ?? []));
+    const roots = [...all.keys()].filter((i) => all[i].direct || !needed.has(i));
+    roots.slice(0, GRAPH.roots).forEach((i) => drawn.add(i));
+    if (roots.length > GRAPH.roots) left.push(`${plural(roots.length - GRAPH.roots, 'more package')} with which a way starts.`);
+  }
+  if (chosen === null && wanted.length - shown.length + moreTargets > 0) left.push(`${plural(wanted.length - shown.length + moreTargets, 'more vulnerable package')}. Choose one of them under "Show", or see the list of packages.`);
+  const ways = shown.reduce((sum, { morePaths }) => sum + morePaths, 0);
+  if (ways) left.push(`${plural(ways, 'more way')} to these packages. At most five are shown for each.`);
+  // In the order in which they were opened. One can be opened by another.
+  for (const i of opened) {
+    if (!drawn.has(i)) continue;
+    const needs = (all[i].needs ?? []).filter((n) => !drawn.has(n)).sort((a, b) => all[b].advisories - all[a].advisories);
+    const room = Math.max(0, GRAPH.most - drawn.size);
+    needs.slice(0, room).forEach((n) => drawn.add(n));
+    if (all[i].needsMore) left.push(`${plural(all[i].needsMore, 'package')} that ${all[i].name} needs, because this lock file is too large for one page.`);
+    if (needs.length > room) left.push(`${plural(needs.length - room, 'package')} that ${all[i].name} needs, because at most ${GRAPH.most} are drawn. Close another one, or choose one package under "Show".`);
+  }
+  // Not every line between two that are shown: these would hide the ways.
+  const lines = new Map([...drawn].map((i) => [i, new Set(opened.has(i) ? all[i].needs.filter((n) => drawn.has(n) && n !== i) : [])]));
+  const gaps = new Map();
+  for (const { nodes: path, leftOut } of shown.flatMap(({ paths }) => paths)) {
+    path.slice(1).forEach((n, at) => lines.get(path[at]).add(n));
+    // The server cuts a way in its middle.
+    if (leftOut) gaps.set(`${path[path.length / 2 - 1]}-${path[path.length / 2]}`, leftOut);
+  }
+  return { drawn, lines, gaps, targets: shown, left };
+}
+
+/** The place of each drawn node: {column, row}, by how far it is from where the ways start. */
+function graphPlaces(all, { drawn, lines }) {
+  const needs = (i) => [...lines.get(i)];
+  const parents = new Map([...drawn].map((i) => [i, []]));
+  for (const i of drawn) needs(i).forEach((n) => parents.get(n).push(i));
+  const column = new Map();
+  const reach = (starts) => {
+    let step = starts;
+    starts.forEach((i) => column.set(i, 0));
+    for (let depth = 1; step.length; depth += 1) {
+      step = [...new Set(step.flatMap(needs))].filter((n) => !column.has(n));
+      step.forEach((n) => column.set(n, depth));
+    }
+  };
+  reach([...drawn].filter((i) => all[i].direct || !parents.get(i).length));
+  // Those in a circle that nothing leads into.
+  for (const i of drawn) if (!column.has(i)) reach([i]);
+  const columns = [];
+  for (const [i, at] of column) (columns[at] ??= []).push(i);
+  const row = new Map();
+  columns.forEach((list) => {
+    // Beside what needs them, so that fewer lines cross.
+    const middle = new Map(list.map((i) => {
+      const rows = parents.get(i).filter((p) => row.has(p)).map((p) => row.get(p));
+      return [i, rows.length ? rows.reduce((a, b) => a + b, 0) / rows.length : 0];
+    }));
+    list.sort((a, b) => middle.get(a) - middle.get(b)).forEach((i, at) => row.set(i, at));
+  });
+  return { column, row, columns, needs, parents };
+}
+
+/** One lock file as a graph or as a list, which show the same and open together. */
+function graphView(graph, hrefOf) {
+  const { nodes: all, targets } = graph;
+  const opened = new Set();
+  let chosen = null;
+  let mode = 'graph';
+  let current = targets[0]?.node ?? null;
+  // Whether the first vulnerable package has to come into view.
+  let isNew = true;
+  const box = h('div');
+  const about = h('div', { class: 'graph-about', role: 'status' });
+  const nameOf = (i) => `${all[i].name} ${all[i].version}`;
+  const canOpen = (i) => all[i].needs?.length > 0;
+  const severityOf = ({ level, advisories }) => (advisories ? `${LEVELS[level ?? 'none']}, ${plural(advisories, 'advisory')}` : '');
+  const needsOf = (i) => all[i].needs.length + (all[i].needsMore ?? 0);
+  const needsText = (i) => (all[i].needs === null ? 'The file does not say what it needs' : needsOf(i) ? `Needs ${plural(needsOf(i), 'package')}` : 'Needs no other package in the file');
+  const gapText = (count) => `${plural(count, 'package')} between, not shown`;
+  const describe = (i) => [nameOf(i), severityOf(all[i]) || 'no open advisory', all[i].direct && 'named by the project itself', all[i].dev && 'development only', needsText(i)].filter(Boolean).join('. ');
+
+  const read = (i) => {
+    current = i;
+    if (i === null) return about.replaceChildren();
+    const node = all[i];
+    const missing = node.notListed > 0 && ` It also needs ${plural(node.notListed, 'package')} that the file does not list.`;
+    about.replaceChildren(...nodes([h('p', null, h('strong', null, bdi(nameOf(i))), ' ', node.advisories > 0 && [levelBadge(node.level), ` ${plural(node.advisories, 'open advisory')}. `], node.direct && [chip('Direct'), ' '], node.dev && [chip('Development'), ' '], `${needsText(i)}.`, missing, ' ', h('a', { href: hrefOf(node) }, 'Details of this package'))]));
+  };
+  const toggle = (i) => {
+    if (!canOpen(i)) return;
+    // Added again it is the last one that gets room.
+    if (!opened.delete(i)) opened.add(i);
+    draw(i);
+    announce(opened.has(i) ? `What ${nameOf(i)} needs is shown.` : `What ${nameOf(i)} needs is hidden, except on the way to a vulnerable package.`);
+  };
+
+  const picture = (part) => {
+    const { column, row, columns, needs, parents } = graphPlaces(all, part);
+    const { width, height, across, down } = GRAPH;
+    const at = (i) => ({ x: 10 + column.get(i) * across, y: 10 + row.get(i) * down });
+    const isTarget = new Set(part.targets.map(({ node }) => node));
+    if (!part.drawn.has(current)) current = [...part.drawn][0] ?? null;
+    const groups = new Map();
+    const go = (i) => {
+      if (i === undefined) return;
+      groups.get(i).focus();
+    };
+    const keydown = (event) => {
+      const i = current;
+      const same = columns[column.get(i)];
+      const moves = {
+        ArrowRight: () => go(needs(i).sort((a, b) => row.get(a) - row.get(b))[0]),
+        ArrowLeft: () => go(parents.get(i)[0]),
+        ArrowUp: () => go(same[row.get(i) - 1]),
+        ArrowDown: () => go(same[row.get(i) + 1]),
+        Home: () => go(columns[0][0]),
+        Enter: () => toggle(i),
+        ' ': () => toggle(i),
+      };
+      if (!moves[event.key] || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      moves[event.key]();
+    };
+    const lines = [...part.drawn].flatMap((i) =>
+      needs(i).map((n) => {
+        const [from, to] = [at(i), at(n)];
+        const [x1, y1, x2, y2] = [from.x + width, from.y + height / 2, to.x, to.y + height / 2];
+        const bend = Math.max(35, Math.abs(x2 - x1) / 2);
+        const gap = part.gaps.get(`${i}-${n}`);
+        const line = svg('path', { class: `${isTarget.has(n) ? 'to-target' : ''} ${gap ? 'gap' : ''}`, d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2 - 6},${y2}`, 'marker-end': 'url(#graph-arrow)' });
+        return gap ? svg('g', null, line, svg('title', null, gapText(gap)), svg('text', { class: 'gap', x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 6, 'text-anchor': 'middle' }, `+${number(gap)}`)) : line;
+      }),
+    );
+    const boxes = [...part.drawn].sort((a, b) => column.get(a) - column.get(b) || row.get(a) - row.get(b)).map((i) => {
+      const { x, y } = at(i);
+      const node = all[i];
+      const focus = () => {
+        groups.get(current)?.setAttribute('tabindex', '-1');
+        g.setAttribute('tabindex', '0');
+        read(i);
+      };
+      const level = node.advisories ? `level-${node.level ?? 'none'}` : 'plain';
+      const second = [severityOf(node), node.direct && 'direct', !node.advisories && node.dev && 'development'].filter(Boolean).join(' · ');
+      const g = svg(
+        'g',
+        { class: `node ${level}`, role: canOpen(i) ? 'button' : 'img', 'aria-expanded': canOpen(i) && String(opened.has(i)), 'aria-label': describe(i), tabindex: i === current ? '0' : '-1', transform: `translate(${x} ${y})`, focus, click: () => (g.focus(), toggle(i)) },
+        svg('title', null, describe(i)),
+        svg('rect', { width, height, rx: 6 }),
+        // A shape as well as a colour.
+        node.advisories > 0 && svg('path', { class: 'mark', d: 'M14,12 L22,27 L6,27 Z' }),
+        svg('text', { x: node.advisories ? 28 : 10, y: second ? 19 : 28 }, shorten(nameOf(i), GRAPH.letters - (node.advisories ? 3 : 0))),
+        second && svg('text', { class: 'below', x: node.advisories ? 28 : 10, y: 36 }, second),
+        canOpen(i) && svg('text', { class: 'more', x: width - 10, y: 36, 'text-anchor': 'end' }, `${opened.has(i) ? '−' : '+'}${needsOf(i)}`),
+      );
+      groups.set(i, g);
+      return g;
+    });
+    const size = { width: 20 + (columns.length - 1) * across + width, height: 20 + (Math.max(...columns.map((list) => list.length)) - 1) * down + height };
+    const arrow = svg('defs', null, svg('marker', { id: 'graph-arrow', viewBox: '0 0 8 8', refX: 6, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto' }, svg('path', { d: 'M0,0 L8,4 L0,8 Z' })));
+    return {
+      el: [
+        h('p', { class: 'muted' }, 'An arrow goes from a package to one that it needs. A triangle marks a vulnerable one. +4 means that it needs four packages: click it, or press Enter, to show them. The arrow keys go from one to the next. Arrows are drawn for the ways to vulnerable packages and for the packages that you opened, not for all others.', part.gaps.size > 0 && ' On a dashed line the middle of a long way is left out: the number says how many packages.'),
+        h('div', { class: 'graph-scroll' }, svg('svg', { ...size, viewBox: `0 0 ${size.width} ${size.height}`, role: 'group', 'aria-label': `Which package needs which, ${plural(part.drawn.size, 'package')}`, keydown }, arrow, lines, boxes)),
+      ],
+      focus: (i) => groups.get(i)?.focus(),
+      first: part.targets.length > 0 && at(part.targets[0].node),
+    };
+  };
+
+  const list = (part) => {
+    const { columns, needs, column } = graphPlaces(all, part);
+    const buttons = new Map();
+    const said = new Set();
+    // Those in a circle that nothing leads into are reached from the first of them.
+    const starts = columns.flat().filter((i) => column.get(i) === 0);
+    const top = h('ul', { class: 'graph-list' });
+    // The next one is the last.
+    const waiting = starts.map((i) => ({ i, above: [], to: top })).reverse();
+    while (waiting.length) {
+      const { i, above, to } = waiting.pop();
+      const node = all[i];
+      const below = needs(i);
+      const isCircle = above.includes(i);
+      const isSaid = said.has(i) && below.length > 0;
+      said.add(i);
+      const button = canOpen(i) && !isCircle && !isSaid && h('button', { class: 'small', type: 'button', 'aria-expanded': String(opened.has(i)), click: () => toggle(i) }, opened.has(i) ? 'Show less' : `Show all ${number(needsOf(i))}`, hiddenText(` that ${nameOf(i)} needs`));
+      if (button) buttons.set(i, button);
+      const gap = part.gaps.get(`${above.at(-1)}-${i}`);
+      const under = !isCircle && !isSaid && below.length > 0 && h('ul');
+      to.append(h(
+        'li',
+        null,
+        gap && h('span', { class: 'muted' }, `${gapText(gap)}: `),
+        h('a', { href: hrefOf(node) }, bdi(nameOf(i))), ' ',
+        node.advisories > 0 && [levelBadge(node.level), ` ${plural(node.advisories, 'advisory')} `],
+        node.direct && [chip('Direct'), ' '],
+        node.dev && [chip('Development'), ' '],
+        isCircle ? h('span', { class: 'muted' }, 'Needs itself in a circle.') : isSaid ? h('span', { class: 'muted' }, 'What it needs is listed above.') : button || (node.needs === null && h('span', { class: 'muted' }, 'The file does not say what it needs.')),
+        under,
+      ));
+      if (under) waiting.push(...below.map((n) => ({ i: n, above: [...above, i], to: under })).reverse());
+    }
+    return { el: [h('p', { class: 'muted' }, 'Below each package are those that it needs, as far as they are shown.'), top], focus: (i) => buttons.get(i)?.focus() };
+  };
+
+  const draw = (focused) => {
+    const part = graphPart(graph, chosen, opened);
+    const shown = (mode === 'graph' ? picture : list)(part);
+    const scroll = box.querySelector('.graph-scroll');
+    const [left, top] = [scroll?.scrollLeft, scroll?.scrollTop];
+    box.replaceChildren(...nodes([h('p', { class: 'muted' }, `At most ${GRAPH.most} packages are shown at once: ${number(part.drawn.size)} of ${number(graph.packages)} are here.`), shown.el, part.left.length > 0 && h('div', { class: 'muted' }, h('p', null, 'Not shown:'), h('ul', null, part.left.map((text) => h('li', null, text))))]));
+    const now = box.querySelector('.graph-scroll');
+    if (scroll && !isNew) now?.scrollTo(left, top);
+    else if (shown.first) {
+      const { x, y } = shown.first;
+      // It has no size before it is on the page.
+      requestAnimationFrame(() => now.scrollTo(Math.max(0, x + GRAPH.width + 20 - now.clientWidth), Math.max(0, y + GRAPH.height + 20 - now.clientHeight)));
+    }
+    isNew = false;
+    about.hidden = mode !== 'graph';
+    read(current);
+    if (focused !== undefined) shown.focus(focused);
+  };
+  const options = [['', `The ${targets.length > 1 ? 'most severe ones' : 'vulnerable one'}`], ...targets.map(({ node }) => [String(node), `${nameOf(node)}, ${LEVELS[all[node].level ?? 'none']}`])];
+  const show = ({ target }) => {
+    chosen = target.value === '' ? null : Number(target.value);
+    current = chosen ?? targets[0].node;
+    opened.clear();
+    isNew = true;
+    draw();
+  };
+  draw();
+  return [
+    h(
+      'div',
+      { class: 'filters' },
+      targets.length > 1 && field('Show', select(options, '', { change: show })),
+      segmented('Form', [['graph', 'Graph'], ['list', 'List']], mode, (value) => {
+        mode = value;
+        draw();
+      }),
+    ),
+    targets.length === 0 && h('p', null, 'No package in this lock file has an open advisory that this scan knows of. These are the packages with which a way starts.'),
+    targets.length > 0 && !all.some((node) => node.direct) && h('p', { class: 'muted' }, 'The file does not say which packages the project names itself. So a way starts at a package that no other one in the file needs.'),
+    about,
+    box,
+  ];
+}
+
+/** The graphs of a scan, read when somebody opens them. With `item` only the ways to this package. */
+function graphSection(ctx, { repoId, runId }, item) {
+  const box = h('div', { tabindex: '-1' });
+  const hrefOf = (node) => `${scanHref(repoId, runId, 'sca')}?${queryOf({ open: packageId(node) })}`;
+  const read = (file) =>
+    load(ctx, box, () => ctx.get(`/api/repos/${repoId}/scans/${runId}/graph?${queryOf({ file, package: item && packageId(item) })}`), ({ files, graph }) => {
+      if (!graph) return h('p', null, item ? 'No lock file at the places that this scan listed has this package.' : 'This scan found no packages in lock files.');
+      const name = (f) => `${f.file} (${f.status === 'recorded' ? `${number(f.vulnerable)} vulnerable of ${plural(f.packages, 'package')}` : `${number(f.vulnerable)} vulnerable, nothing to draw`})`;
+      return [
+        files.length > 1 ? field('Lock file', select(files.map((f) => [f.file, name(f)]), graph.file, { change: ({ target }) => read(target.value) })) : h('p', { class: 'muted' }, bdi(graph.file)),
+        GRAPH_STATUSES[graph.status] ? h('p', null, GRAPH_STATUSES[graph.status]) : graphView(graph, hrefOf),
+      ];
+    });
+  let isRead = false;
+  const toggle = ({ target }) => {
+    if (target.open && !isRead) read();
+    isRead ||= target.open;
+  };
+  return h('details', { class: 'card pad graph', toggle }, h('summary', null, item ? 'How it gets into the project' : 'Dependency graph'), box);
+}
+
+/** What the confidence of a static analysis finding says: the evidence that there is, and not how sure anybody can be. */
+const EVIDENCE = { high: 'Input traced', medium: 'Pattern or partly traced', low: 'Likely safe' };
+const TRACED = 'Data from a request was followed to this call, and no check on the way was recognised. Checks in your own helper functions can be missed, so read the steps.';
 
 function licenceSections(ctx, path, { repo, scan, item }) {
   const text = h('div', { class: 'finding-body' }, item.licence ?? 'No licence is recorded.');
@@ -3611,9 +4002,9 @@ function exportDialog(ctx) {
   return { dialog, open: openFresh };
 }
 
-/** Whether the scan of this report has an answer of OSV.dev about its packages. */
+/** Whether the scan of this report has an answer about the vulnerabilities of its packages. */
 const isLookedUp = ({ kinds }) => kinds.find((k) => k.kind === 'sca').status === 'done';
-/** The scanned repositories, each with whether OSV.dev was asked about its packages. Without that nobody knows whether they have vulnerabilities. */
+/** The scanned repositories, each with whether its packages were looked up. Without that nobody knows whether they have vulnerabilities. */
 async function lookedUpRepos(ctx) {
   // ponytail: one more request for each repository, as the inventory does not say it.
   const repos = (await everyPage(ctx, '/api/sbom/repos?sort=name', 'repositories')).filter((r) => r.runId);
@@ -3897,10 +4288,12 @@ function sbomRepoPage(ctx) {
     return packages.length ? [inCard(table('Packages', columns, packages, { linked: true, open: (p) => list.show(p), sorting: list.sorting('name'), className: 'stacks' })), list.footer(ROWS_ON_PAGE, 'package version')] : noMatch(list.view, data.of ? 'No package matches these filters.' : r.runId ? 'The newest scan found no packages in lock files.' : 'This repository has no completed scan yet.');
   };
   let looked = [];
+  let newest;
   const path = `/api/sbom/repos/${repoId}?`;
   const get = async ({ search, sort, page, relation, licenceClass }) => {
     filters.showActive(list.view);
     const data = await ofAddress(ctx, ctx.get(path + queryOf({ search, sort, page, relation, licenceClass })));
+    newest = data.repository.runId;
     looked = data.repository.runId ? [{ lookedUp: isLookedUp(await ctx.get(`/api/repos/${repoId}/scans/${data.repository.runId}/report`)) }] : [];
     return { ...data, packages: data.packages.map(packageItem) };
   };
@@ -3911,6 +4304,7 @@ function sbomRepoPage(ctx) {
       h('h2', DRAWER_TITLE, packageName(p)),
       resolvedNote(p),
       relationSection(p),
+      p.version && graphSection(ctx, { repoId, runId: newest }, p),
       factTable('About this package', [['Ecosystem', p.ecosystem], ['Licence', licenceCell(p)], ['Manifests', bdiList(p.files), p.fileCount > p.files.length && ` and ${number(p.fileCount - p.files.length)} more`], ['Vulnerabilities', p.vulnerabilities ? p.advisories.filter((a) => a.state === 'open').map((a) => h('div', null, levelBadge(a.malicious ? 'malicious' : a.securitySeverity), ' ', advisoryLink(a.id))) : p.version ? noneKnown(looked) : 'Not looked up']]),
     ],
   };
@@ -4586,12 +4980,26 @@ function coverageView(ctx, repo, choice) {
 
 // Quality gates
 
-const GATE_NAMES = { ...FINDING_KINDS, coverage: 'Test coverage', coverage_change: 'Change of test coverage' };
-const GATE_STATUSES = { passed: 'Passed', failed: 'Failed', not_applicable: 'Not applicable' };
+const FIRST_GATES = { ...FINDING_KINDS, coverage: 'Test coverage', coverage_change: 'Change of test coverage' };
+/** As POLICIES in ../gates.py. No repository has these at first. */
+const POLICIES = { known_exploited: 'Known exploited', epss: 'Probability of exploitation', fix_available: 'Fix available', open_days: 'Age of security findings', licence_class: 'Denied licences' };
+const GATE_NAMES = { ...FIRST_GATES, ...POLICIES };
+/** The licences that a gate can deny, as DENIABLE there. */
+const LICENCE_CLASSES = [['copyleft', 'copyleft'], ['unknown', 'unknown'], ['none', 'missing']];
+/** The threshold that a new condition starts with, 0 for the others. */
+const FIRST_THRESHOLDS = { coverage: 80, coverage_change: 1, epss: 10, open_days: 30 };
+const SUGGESTIONS = [
+  ['No known exploited vulnerability', { gate: 'known_exploited', threshold: 0 }],
+  ['No vulnerability that is likely to be exploited', { gate: 'epss', threshold: 10 }],
+  ['No critical vulnerability with a fix', { gate: 'fix_available', threshold: 0, severity: 'critical' }],
+  ['No critical finding for more than 30 days', { gate: 'open_days', threshold: 30, severity: 'critical' }],
+  ['No copyleft licence', { gate: 'licence_class', threshold: 0, licenceClass: 'copyleft' }],
+];
+const GATE_STATUSES = { passed: 'Passed', failed: 'Failed', not_judged: 'Not judged', not_applicable: 'Not applicable' };
 const MAX_GATES = 30;
 /** The gates of a repository that has none of its own, except for the threshold of the coverage. */
 // ponytail: a copy of default_gates() in ../gates.py, as the API gives them only until others are saved. An endpoint that resets would replace it.
-const FIRST_SEVERITIES = { secrets: 'minor', sast: 'critical', iac: 'critical', sca: 'critical', ai: 'critical' };
+const FIRST_SEVERITIES = { secrets: 'minor', sast: 'critical', iac: 'critical', sca: 'critical', supplychain: 'critical', ai: 'critical' };
 
 /** The page of the newest result of a scan, or nothing when no gate was enabled for it. */
 function gateBadge(repoId, runId, { gateStatus, commit, startedAt }) {
@@ -4599,7 +5007,7 @@ function gateBadge(repoId, runId, { gateStatus, commit, startedAt }) {
   // Its day in UTC can be another one than that of the time shown, so it is only there for a scan that the usual range does not have.
   const day = startedAt.slice(0, 10);
   const href = `#/quality-gates?${queryOf({ repo: repoId, search: commit, from: day < rangeOf({}).from && day, run: runId, branches: 'all' })}`;
-  return h('a', { href, 'data-key': `gates-${runId}` }, badge(gateStatus, `Gates ${gateStatus}`));
+  return h('a', { href, 'data-key': `gates-${runId}` }, badge(gateStatus, `Gates ${GATE_STATUSES[gateStatus].toLowerCase()}`));
 }
 
 /** The results for a commit in a repository, newest first. */
@@ -4627,6 +5035,8 @@ function gateValue({ gate, value, threshold }) {
   if (value === null) return '—';
   if (gate === 'coverage') return `${percentText(value)} (at least ${percentText(threshold)})`;
   if (gate === 'coverage_change') return `${changeText(value)} (may fall by ${number(threshold)})`;
+  if (gate === 'epss') return `${percentText(value)} (below ${percentText(threshold)})`;
+  if (gate === 'open_days') return `${number(value)} ${value === 1 ? 'day' : 'days'} (at most ${number(threshold)})`;
   return `${number(value)} (at most ${number(threshold)})`;
 }
 
@@ -4691,7 +5101,7 @@ function gatesPage(ctx) {
     { label: 'Scan', class: 'tight', cell: (r) => h('a', { href: scanHref(r.repoId, r.runId), 'data-key': `scan-${r.id}` }, 'Scan report', hiddenText([' of commit ', r.commit?.slice(0, 7) ?? 'unknown'])) },
     { label: 'Show', quiet: true, class: 'end', cell: (r) => expander(r.id, `the result of ${new Date(r.at).toLocaleString()}`, expanded.has(r.id), () => toggle(r)) },
   ];
-  const after = (r) => (expanded.has(r.id) ? h('tr', { class: 'nested' }, h('td', { colspan: String(columns.length) }, table('The gates of this result', lineColumns, r.gates))) : []);
+  const after = (r) => (expanded.has(r.id) ? h('tr', { class: 'nested' }, h('td', { colspan: String(columns.length) }, table('The gates of this result', lineColumns, r.gates, { className: 'stacks' }))) : []);
   const none = () => {
     const { repo, status, gate, search } = list.view;
     if (status || gate || search) return h('div', { class: 'card' }, empty(list.view.newest ? 'No newest scan of a repository matches these filters.' : 'No result matches these filters in this range.'));
@@ -4711,7 +5121,7 @@ function gatesPage(ctx) {
     repos = data.repos;
     list = explorer(ctx, { label: 'Results', tabs: [{ id: 'results', hint: 'Search by commit id', extra: ['repo', 'from', 'to', 'status', 'gate', 'run', 'newest', 'branches'] }], get, render });
     const { view, change } = list;
-    const statuses = [['', 'All'], ['passed', 'Passed'], ['failed', 'Failed']];
+    const statuses = [['', 'All'], ...['passed', 'failed', 'not_judged'].map((status) => [status, GATE_STATUSES[status]])];
     const gateOptions = [['', 'All gates'], ...Object.entries(GATE_NAMES)];
     const repoChoices = [['', 'All repositories'], ...repoOptions(repos)];
     if (!repoChoices.some(([id]) => id === view.repo)) return showNotFound();
@@ -4738,7 +5148,7 @@ function gatesView(ctx, repo) {
   const reset = formDialog('Reset to defaults', 'Reset', h('p', null, 'Replace the conditions of this repository with the ones that every repository has at first? Yours are lost.'), async () => {
     const { coverageTarget } = await ctx.get(`/api/repos/${repo.id}/config`);
     const threshold = { coverage: coverageTarget, coverage_change: 1 };
-    const gates = Object.keys(GATE_NAMES).map((gate) => ({ id: gate, gate, enabled: gate in FIRST_SEVERITIES, threshold: threshold[gate] ?? 0, severity: gate in FINDING_KINDS ? (FIRST_SEVERITIES[gate] ?? 'minor') : null }));
+    const gates = Object.keys(FIRST_GATES).map((gate) => ({ id: gate, gate, enabled: gate in FIRST_SEVERITIES, threshold: threshold[gate] ?? 0, severity: gate in FINDING_KINDS ? (FIRST_SEVERITIES[gate] ?? 'minor') : null }));
     await api(path, { method: 'PUT', body: { gates } });
     return () => {
       announce('The conditions were reset to the defaults.');
@@ -4755,13 +5165,15 @@ function gatesView(ctx, repo) {
     // For the form, which then takes back what it said about saving.
     const edited = () => list.dispatchEvent(new Event('input', { bubbles: true }));
     const update = () => {
-      add.disabled = rows.length >= MAX_GATES;
+      for (const button of [add, ...suggested]) button.disabled = rows.length >= MAX_GATES;
       nothing.hidden = rows.length > 0;
     };
     const makeRow = (gate) => {
       const enabled = switchInput({ checked: gate.enabled, 'aria-label': 'Enabled' });
-      const kind = select(Object.entries(GATE_NAMES), gate.gate, { 'aria-label': 'Gate', change: () => showCondition(kind.value in FINDING_KINDS ? 0 : kind.value === 'coverage' ? 80 : 1) });
+      const kind = select(Object.entries(GATE_NAMES), gate.gate, { 'aria-label': 'Gate', change: () => showCondition(FIRST_THRESHOLDS[kind.value] ?? 0) });
       const severity = select(SEVERITIES.map((s) => [s, capital(s)]), gate.severity ?? 'critical', { 'aria-label': 'Gate severity' });
+      const confidence = select([['', 'any'], ['medium', `${EVIDENCE.high}, or ${EVIDENCE.medium.toLowerCase()}`], ['high', EVIDENCE.high]], gate.confidence === 'low' ? '' : (gate.confidence ?? ''), { 'aria-label': 'Evidence' });
+      const licenceClass = select(LICENCE_CLASSES, gate.licenceClass ?? 'copyleft', { 'aria-label': 'Class of the licence' });
       const error = h('p', { class: 'error-text', id: `error-${gate.id}` });
       const condition = h('span', { class: 'condition' });
       const testCode = h('input', { type: 'checkbox', checked: Boolean(gate.testCode) });
@@ -4769,10 +5181,18 @@ function gatesView(ctx, repo) {
       const showCondition = (value) => {
         const input = (props) => (threshold = h('input', { type: 'number', min: '0', required: true, value: String(value), 'aria-describedby': error.id, ...props }));
         testCode.parentElement.hidden = !CONTEXT_KINDS.includes(kind.value);
+        const count = () => input({ max: '4999', step: '1', 'aria-label': 'Number of findings allowed' });
+        const usual = () => ['fails when there are more than ', count(), ' open findings at or above the gate severity ', severity];
         const text = {
+          sast: () => [usual(), ' with the evidence ', confidence],
+          known_exploited: () => ['fails when there are more than ', count(), ' open vulnerabilities that are known to be exploited'],
+          epss: () => ['fails when an open vulnerability has a probability of exploitation of ', input({ max: '100', step: '0.1', 'aria-label': 'Probability in percent' }), ' % or more'],
+          fix_available: () => ['fails when there are more than ', count(), ' open vulnerabilities with a fix at or above the gate severity ', severity],
+          open_days: () => ['fails when a security finding has been open for more than ', input({ max: '3650', step: '1', 'aria-label': 'Number of days allowed' }), ' days, at or above the gate severity ', severity],
+          licence_class: () => ['fails when there are more than ', count(), ' open findings about packages whose licence is ', licenceClass],
           coverage: () => ['fails when total coverage is below ', input({ max: '100', step: '0.1', 'aria-label': 'Lowest coverage in percent' }), ' %'],
           coverage_change: () => ['fails when coverage drops by more than ', input({ max: '100', step: '0.1', 'aria-label': 'Largest drop in points' }), ' points'],
-        }[kind.value] ?? (() => ['fails when there are more than ', input({ max: '4999', step: '1', 'aria-label': 'Number of findings allowed' }), ' open findings at or above the gate severity ', severity]);
+        }[kind.value] ?? usual;
         condition.replaceChildren(...nodes(text()));
         el.setAttribute('aria-label', GATE_NAMES[kind.value]);
         error.textContent = '';
@@ -4792,7 +5212,7 @@ function gatesView(ctx, repo) {
         focus: () => (kind.focus(), true),
         isValid: () => threshold.checkValidity(),
         // An empty field is NaN here, so null in the request, which the server refuses.
-        value: () => ({ id: gate.id, gate: kind.value, enabled: enabled.checked, threshold: threshold.valueAsNumber, severity: kind.value in FINDING_KINDS ? severity.value : null, ...(CONTEXT_KINDS.includes(kind.value) && { testCode: testCode.checked }) }),
+        value: () => ({ id: gate.id, gate: kind.value, enabled: enabled.checked, threshold: threshold.valueAsNumber, severity: kind.value in FINDING_KINDS || ['fix_available', 'open_days'].includes(kind.value) ? severity.value : null, ...(CONTEXT_KINDS.includes(kind.value) && { testCode: testCode.checked }), ...(kind.value === 'sast' && confidence.value && { confidence: confidence.value }), ...(kind.value === 'licence_class' && { licenceClass: licenceClass.value }) }),
         say: (text) => {
           error.textContent = text;
           threshold.setAttribute('aria-invalid', String(Boolean(text)));
@@ -4803,15 +5223,14 @@ function gatesView(ctx, repo) {
       list.append(el);
       return row;
     };
-    const add = h('button', {
-      type: 'button',
-      click: () => {
-        const row = makeRow({ id: crypto.randomUUID(), gate: 'sast', enabled: true, threshold: 0, severity: 'critical' });
-        update();
-        edited();
-        row.focus();
-      },
-    }, 'Add condition');
+    const addRow = (gate) => () => {
+      const row = makeRow({ id: crypto.randomUUID(), enabled: true, ...gate });
+      update();
+      edited();
+      row.focus();
+    };
+    const add = h('button', { type: 'button', click: addRow({ gate: 'sast', threshold: 0, severity: 'critical' }) }, 'Add condition');
+    const suggested = SUGGESTIONS.map(([label, gate]) => h('button', { class: 'small', type: 'button', click: addRow(gate) }, label));
     const nothing = h('p', { class: 'muted' }, 'There are no conditions, so scans get no result.');
     gates.forEach(makeRow);
     update();
@@ -4838,6 +5257,9 @@ function gatesView(ctx, repo) {
         list,
         nothing,
         h('p', null, add, ' ', h('small', { class: 'muted' }, `At most ${MAX_GATES}.`)),
+        h('h3', null, 'Suggested security policies'),
+        h('div', { class: 'actions' }, suggested),
+        h('p', { class: 'muted' }, 'None of these is on at first. Each button adds one as a condition that you can change. Without local data about exploitation the first two cannot be judged when a vulnerability is open, and are then not applicable: ', h('code', null, EXPLOIT_COMMAND), ' downloads the data. The second one also cannot be judged for a vulnerability without an EPSS value. The age of a finding is counted from the stored scans, of which only the newest are kept.'),
       ],
       actions: h('button', { type: 'button', click: reset.open }, 'Reset to defaults'),
     });
@@ -5601,14 +6023,14 @@ function coverageChart(series, target) {
 
 /**
  * A bar chart. `points` is a list of {label, name}: a short text for the axis and the full one.
- * `series` is a list of {name, values, class?, below?}; one with `below` hangs under the zero line.
+ * `series` is a list of {name, values, class?, below?}; one with `below` hangs under the zero line. The axis goes up to `atLeast` or higher.
  */
-function barChart(title, points, series) {
+function barChart(title, points, series, atLeast = 0) {
   const labelWidth = chartLabelWidth(points.map((point) => point.label));
   const { height, left, top, bottom } = CHART;
   const right = labelWidth / 2;
   const most = (list) => Math.max(0, ...list.flatMap((s) => s.values));
-  const ticks = axisTicks(most(series.filter((s) => !s.below)), most(series.filter((s) => s.below)));
+  const ticks = axisTicks(Math.max(atLeast, most(series.filter((s) => !s.below))), most(series.filter((s) => s.below)));
   const y = chartY(ticks);
   const draw = (width) => {
     const band = (width - left - right) / points.length;
@@ -6729,12 +7151,12 @@ function fixedPage(ctx) {
   const renderSummary = ({ overall, repositories, kept, minimum, current, to }) => {
     const { totals, series } = overall;
     const ofModel = overall.byKind?.find((row) => row.kind === 'ai')?.open ?? 0;
-    const OPTION_NAMES = { scanOsvLookup: 'Check dependencies against OSV.dev', scanResolveUnpinned: 'Resolve unpinned Python requirements', scanAiReview: 'Include the AI review' };
+    const OPTION_NAMES = { scanOsvLookup: 'Look up known vulnerabilities', scanResolveUnpinned: 'Resolve unpinned Python requirements', scanAiReview: 'Include the AI review' };
     const short = repositories.filter((r) => r.status !== 'ok');
     const names = [short.slice(0, MAX_NAMED).map((r, i) => [i > 0 && ', ', h('a', { href: `#/repos/${r.repoId}` }, bdi(r.repoName))]), short.length > MAX_NAMED && ` and ${number(short.length - MAX_NAMED)} more`];
     const meaning = [
       h('p', { class: 'muted' }, h('strong', null, 'Fixed'), ' means that an earlier scan reported a finding and a later one, which completed that check and read every file that the finding is about, does not. When the later scan could not do that, the finding is not re-examined and stays open. Findings of the AI review never count as fixed: a model that does not report something again has not shown that it is gone. They are counted as no longer reported. Security audits are not part of these numbers. A finding can also stop being reported because the rules or classifications of OpenAunt changed between two scans, for example when a newer version classes a licence differently: it is counted as fixed here although the code did not change.'),
-      h('p', { class: 'muted' }, 'A finding is known by its code or name and its file. After an edit of the reported line, or when the file is moved or renamed, one that is still there counts as fixed and as new. A package counts as fixed when its exact version is not in the file any more, also when the line now names none. So does one that an ignore comment in the code now leaves out, for each check that reads such comments except antipatterns: only that one reports how many it left out, so its findings stay open. Only scans of the same branch are compared, and partial scans are left out. The same finding in several places counts once, so these numbers can be lower than those of a scan.'),
+      h('p', { class: 'muted' }, 'A finding is known by its code or name and its file. After an edit of the reported line, or when the file is moved or renamed, one that is still there counts as fixed and as new. A package counts as fixed when its exact version is not in the file any more, also when the line now names none. One that an ignore comment in the code now leaves out stays open. Only in the checks for dead code, missing documentation and duplicates, which do not report how many they left out, it counts as fixed. Only scans of the same branch are compared, and partial scans are left out. The same finding in several places counts once, so these numbers can be lower than those of a scan.'),
       h('p', { class: 'muted' }, h('strong', null, 'New'), ' means that an earlier scan could have reported the finding and did not. The code need not have changed for that: a package can have a new finding because an advisory was published since.'),
     ];
     if (!totals) {
@@ -7171,7 +7593,79 @@ function settingsPage(ctx) {
       h('p', null, `AI features send code to ${placeOf(ai)}. The model, the effort and the key are now on the `, profileLink('Profile page'), '. Secrets scans work offline and need none of it.'),
     );
   };
-  ctx.page.append(loaded(ctx, () => Promise.all([ctx.get('/api/state'), ctx.get('/api/github')]), render));
+  const database = h('div', { class: 'card pad advisories', tabindex: '-1' });
+  ctx.page.append(loaded(ctx, () => Promise.all([ctx.get('/api/state'), ctx.get('/api/github')]), render), database);
+  advisorySettings(ctx, database);
+}
+
+const megabytes = (bytes) => `${number(Math.round(bytes / 1e6))} MB`;
+
+/** What the local advisory database has, and its update. */
+function advisorySettings(ctx, box) {
+  const refresh = () => load(ctx, box, () => ctx.get('/api/advisories?used=true'), render);
+  const outcome = ({ status, finishedAt, errors }) =>
+    status === 'done'
+      ? h('p', null, 'The last update finished ', fullTime(finishedAt), '.')
+      : h('div', { class: 'warning' }, h('strong', null, 'The last update failed in whole or in part. '), 'The earlier data of these parts is still there.', h('ul', null, errors.map((error) => h('li', null, error))));
+  const follow = (first) => {
+    const received = h('p', { role: 'status' });
+    const log = h('div');
+    const { ended } = progressOf(log, async () => {
+      const { job } = await ctx.get('/api/advisories/update');
+      received.textContent = `${megabytes(job.bytes)} received.`;
+      return job;
+    }, () => 'The update is running');
+    box.replaceChildren(h('h2', null, 'Local advisory database'), received, log, h('p', { class: 'muted' }, 'You can leave this page. An update cannot be cancelled here: it ends when the dashboard stops, and what was not finished stays as it was.'));
+    if (first) box.focus();
+    ended().then((job) => {
+      if (ctx.signal.aborted) return;
+      announce(job.status === 'done' ? 'The update finished.' : 'The update failed in whole or in part.');
+      refresh();
+    }, (err) => fail(err, refresh));
+  };
+  const render = ({ file, oldDays, ecosystems, exploitation, hosts: [advisories, ...lists], job }) => {
+    if (job?.status === 'running') {
+      queueMicrotask(() => follow());
+      return null;
+    }
+    const chosen = new Set(ecosystems.filter((e) => e.updated || e.used).map((e) => e.name));
+    const button = h('button', { class: 'primary', type: 'button', click: action(async () => {
+      await api('/api/advisories/update', { method: 'POST', body: { ecosystems: [...chosen] } });
+      follow(true);
+    }) }, 'Update the database');
+    const size = h('p', { role: 'status' });
+    const say = () => {
+      const first = ecosystems.filter((e) => chosen.has(e.name) && !e.updated).reduce((sum, e) => sum + e.bytes, 0);
+      const again = [...ecosystems].filter((e) => chosen.has(e.name) && e.updated).map((e) => e.name);
+      size.replaceChildren(...nodes([
+        h('strong', null, `This downloads about ${megabytes(first + exploitation.bytes)}`),
+        again.length > 0 && `, and of ${again.join(', ')} only what changed, or all of it again when that is much`,
+        '. ',
+        chosen.size > 0 && [`The advisories come from ${advisories} (OSV.dev). `],
+        `The lists of exploited vulnerabilities and of their probability come from ${lists.join(' and ')}, and are always part of it.`,
+      ]));
+    };
+    const age = (e) => (e.updated ? [`Updated ${agoText(e.ageDays)}`, e.ageDays >= oldDays && [' ', badge('stale', 'Old')]] : 'Not downloaded');
+    const columns = [
+      { label: 'Ecosystem', class: 'name', cell: (e) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.has(e.name), change: ({ target }) => (target.checked ? chosen.add(e.name) : chosen.delete(e.name), say()) }), e.name) },
+      { label: 'In your repositories', class: 'tight', cell: (e) => (e.used ? 'Yes' : 'No') },
+      { label: 'First download', class: 'tight', cell: (e) => `About ${megabytes(e.bytes)}` },
+      { label: 'Records', class: 'number', cell: (e) => number(e.records) },
+      { label: 'Age', class: 'path', cell: age },
+    ];
+    say();
+    return [
+      h('h2', null, 'Local advisory database'),
+      h('p', null, 'With it a scan looks up known vulnerabilities without sending the names of your packages to anybody, and knows which ones are exploited. Whole public files are downloaded, so nobody learns what you use. Choose it for a scan, or in the Analysis configuration of a repository.'),
+      job && outcome(job),
+      table('Parts of the database', columns, ecosystems, { className: 'stacks' }),
+      h('p', null, 'Data about exploitation (CISA KEV and EPSS): ', age(exploitation), exploitation.asOf && `, as of ${exploitation.asOf}`, '.'),
+      size,
+      h('p', { class: 'muted' }, 'The sizes were measured at the end of 2026 and grow. The first download of npm takes some minutes. The data is in ', h('span', { class: 'mono' }, bdi(file)), '.'),
+      h('div', { class: 'actions' }, button),
+    ];
+  };
+  refresh();
 }
 
 // The profile: the AI model
@@ -7200,17 +7694,19 @@ function aiForm(ctx, { saved, problem, choice, test, providers }, renew) {
 
   /** What the code goes to with what the fields say now. */
   const showPlace = () => {
-    const { baseUrl, provider: id } = values();
+    const { baseUrl, provider: id, model } = values();
     const { label, address } = of(id);
     let host = address && address.includes('/') ? new URL(address).host : address;
-    if (!host) {
+    if (!host || baseUrl) {
       try {
         host = new URL(baseUrl).host;
       } catch {
         host = 'the address you give below';
       }
     }
-    place.textContent = visible(`AI review, audit and triage send code from your repositories to ${label} at ${host}.`);
+    // As in llm.py.
+    const isCloud = id === 'ollama' && /[:-]cloud$/.test(model);
+    place.textContent = visible(`AI review, audit and triage send code from your repositories to ${label} at ${host}${isCloud ? ', which sends it on to ollama.com, because this is a cloud model' : ''}.`);
     tester.disabled = !saved || isEdited();
   };
 
@@ -7219,7 +7715,7 @@ function aiForm(ctx, { saved, problem, choice, test, providers }, renew) {
     const isSaved = chosen.id === choice.provider;
     const start = isSaved ? choice : { model: chosen.defaultModel, effort: chosen.defaultEffort, baseUrl: '', keyVariable: '' };
     const text = (props) => h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...props });
-    const address = chosen.needsAddress && text({ value: start.baseUrl, placeholder: chosen.example, required: true });
+    const address = (chosen.needsAddress || chosen.ownAddress) && text({ value: start.baseUrl, placeholder: chosen.example || chosen.address, required: chosen.needsAddress });
     const variable = chosen.ownVariable && text({ value: start.keyVariable, placeholder: 'OPENAUNT_API_KEY' });
     const effort = select([...(chosen.id === 'anthropic' ? [] : [['', 'Default of the provider']]), ...chosen.efforts.map((e) => [e, capital(e)])], start.effort);
     const model = modelFields(ctx, chosen, start.model, () => ({ provider: chosen.id, ...(address && { baseUrl: address.value.trim() }), ...(variable && { keyVariable: variable.value.trim() }) }), showPlaceSoon);
@@ -7229,7 +7725,7 @@ function aiForm(ctx, { saved, problem, choice, test, providers }, renew) {
     fields.replaceChildren(
       ...nodes([
         chosen.note && h('p', { class: 'warning' }, chosen.note),
-        address && field('Base address', address, `Such as ${chosen.example}. It starts with https://, or with http:// for a program on this computer, and has no key in it.`),
+        address && field(chosen.ownAddress ? 'Base address (optional)' : 'Base address', address, `${chosen.ownAddress ? `Leave it empty for ${chosen.address}.` : `Such as ${chosen.example}.`} It starts with https://, or with http:// for a program on this computer, and has no key in it.`),
         keyFields(ctx, chosen, variable, isSaved),
         model.fields,
         field('Effort', effort, chosen.id === 'anthropic' ? 'How much the model thinks. The default is Medium.' : 'How much the model thinks. It is sent only when you choose one here, and not every model accepts it.'),

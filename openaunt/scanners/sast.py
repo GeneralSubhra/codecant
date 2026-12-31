@@ -1,6 +1,6 @@
 """Static security analysis of Python, JavaScript and TypeScript files.
 
-A line that contains the marker openaunt:ignore is not reported, by this scanner or by iac.py.
+A line that contains the marker openaunt:ignore is not reported, by this scanner or by iac.py. How many findings that leaves out of a file is in `skipped`.
 """
 
 import ast
@@ -10,7 +10,7 @@ import warnings
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 
 from .. import legacy
@@ -18,8 +18,9 @@ from ..secretscan import PLACEHOLDER, redact_secrets
 from . import tracked_texts
 from .complexity import BEFORE_EXPRESSION, JS_FILES, LITERAL, LOOK_BACK, UNBALANCED, UNSAFE, ParserError, ParserProcess, _is_generated, _is_word, _JsScanner
 
-# ponytail: pattern rules on one file at a time that resolve import aliases and nothing more. No data flow between
-# functions or files, so both misses and some false positives are expected. The upgrade path is a dedicated analyser.
+# ponytail: the rules here look at one file at a time and resolve import aliases, nothing more. For Python, taint.py adds where
+# the data comes from, through functions and files. JavaScript has no such analysis, so both misses and some false positives
+# are expected there. The upgrade path is a parser for it, which the standard library does not have.
 
 IGNORE = "openaunt:ignore"
 IGNORED = re.compile(rf"(?:openaunt|{legacy.MARKER}):ignore")
@@ -38,6 +39,8 @@ MAX_FINDINGS = 5000
 MAX_TIMEOUTS = 10
 # How much of a line is read for its snippet.
 MAX_LINE = 2000
+# Of the Python files that are kept in memory until the data flow is known.
+MAX_KEPT_BYTES = 300_000_000
 MAX_BODY = 2000
 TOO_MUCH_WORK = "too much work to scan"
 OUT_OF_MEMORY = "needs too much memory to scan"
@@ -268,7 +271,7 @@ def _snippet(line: str, credentials: Iterable[str] = (), *, literals: bool = Fal
 def build_findings(file: str, lines: list[str], hits: Iterable[Hit], rules: dict[str, Rule], *, in_tests: bool = False, skipped: list[dict] | None = None) -> list[dict]:
     """The findings of one file, one for each line and rule, in order. Leaves out the lines with the ignore marker.
 
-    What is over the limit for a rule is counted in `skipped`.
+    These, and what is over the limit for a rule, are counted in `skipped`.
     """
     distinct: dict[tuple[int, str], Hit] = {}
     credentials: dict[int, set[str]] = {}
@@ -307,12 +310,18 @@ def build_findings(file: str, lines: list[str], hits: Iterable[Hit], rules: dict
             }
         )
     if skipped is not None:
+        skipped += suppressed(file, sum(number in ignored for number, _ in distinct))
         skipped += [_left_out(file, rule_id, number - MAX_FINDINGS_PER_RULE, f"{MAX_FINDINGS_PER_RULE} for each rule in a file") for rule_id, number in sorted(count.items()) if number > MAX_FINDINGS_PER_RULE]
     return findings
 
 
 def _left_out(file: str, rule: str, number: int, limit: str) -> dict:
     return {"path": file, "reason": f"{number} more {rule} finding(s) not listed, because the limit is {limit}"}
+
+
+def suppressed(file: str, number: int) -> list[dict]:
+    """The note about the findings of a file that the ignore marker leaves out, if there are any."""
+    return [{"path": file, "reason": f"{number} finding(s) suppressed by an ignore comment"}] if number else []
 
 
 def add_findings(findings: list[dict], found: list[dict], skipped: list[dict]) -> None:
@@ -402,6 +411,11 @@ PYTHON_RULES = {
     "OC-PY-019": Rule("minor", "CWE-347", "Token signature is not checked", "This reads a JSON Web Token without checking its signature. Anyone can write a token with any content. Pass the key and a fixed list of algorithms, and treat unverified content as untrusted."),
     "OC-PY-020": Rule("major", "CWE-22", "Tar archive extracted without a filter", "This extracts every member of a tar archive as it is. Before Python 3.14 a member can have a path or link that leads outside the target directory and overwrite other files. Pass filter=\"data\"."),
     "OC-PY-021": Rule("major", "CWE-409", "Zip archive extracted without a check", "This extracts every member of a zip archive without looking at it first. A small archive can unpack to an enormous size, and members overwrite files of the same name. Check the number, names and sizes in infolist() before extracting."),
+    # Only taint.py finds these.
+    "OC-PY-022": Rule("major", "CWE-22", "Path taken from a request", "A path that is made of data from a request is opened or changed here. With parts such as ../ or an absolute path, a visitor can reach files that are not meant for them. Use only the last part of the name, and check that the resolved path is still inside the intended folder."),
+    "OC-PY-023": Rule("major", "CWE-918", "Request sent to an address that a visitor chooses", "The host of this request comes from data that a visitor sends. The server can then be made to call internal services that the visitor cannot reach. Use a fixed list of hosts and add only the path from outside."),
+    "OC-PY-024": Rule("minor", "CWE-601", "Redirect to an address that a visitor chooses", "The target of this redirect comes from the request. A link to this site can then lead to a copy of it that asks for passwords. Use a path of this site, or check the host against a fixed list."),
+    "OC-PY-025": Rule("major", "CWE-79", "HTML built from request data", "Data from a request is put into a page without escaping. Script in it runs with the rights of the visitor who opens the link. Use a template that escapes its values, or markupsafe.escape."),
 }
 HARD_CODED = "OC-PY-015"
 
@@ -412,8 +426,9 @@ CONSTANT_ONLY = {
     **dict.fromkeys(["shelve.open", "joblib.load"], "OC-PY-002"),
     **dict.fromkeys(["os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput", "asyncio.create_subprocess_shell", "asyncio.subprocess.create_subprocess_shell"], "OC-PY-005"),
     **dict.fromkeys(["flask.render_template_string", "jinja2.Template", "mako.template.Template"], "OC-PY-008"),
+    **dict.fromkeys(["PIL.ImageMath.eval", "PIL.ImageMath.unsafe_eval"], "OC-PY-001"),
     **{f"xml.etree.{module}.{function}": "OC-PY-009" for module in ("ElementTree", "cElementTree") for function in ("parse", "iterparse", "fromstring", "fromstringlist", "XML")},
-    **{f"xml.{module}.{function}": "OC-PY-009" for module in ("dom.minidom", "sax") for function in ("parse", "parseString")},
+    **{f"xml.{module}.{function}": "OC-PY-009" for module in ("dom.minidom", "dom.pulldom", "sax") for function in ("parse", "parseString")},
 }
 # Names that are a problem wherever they are used.
 NEVER_USE = {
@@ -805,8 +820,7 @@ def _assignment(targets: list[ast.expr], value: ast.expr | None, names: _Names) 
             yield Hit(unpredictable[0], "OC-PY-013")
 
 
-def python_hits(tree: ast.AST) -> Iterator[Hit]:
-    names = _Names(tree)
+def python_hits(tree: ast.AST, names: _Names) -> Iterator[Hit]:
     compared: set[ast.AST] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -835,18 +849,22 @@ def python_hits(tree: ast.AST) -> Iterator[Hit]:
             yield from _assignment([node.target], node.value, names)
 
 
-def check_python(source: str) -> tuple[str | None, list[Hit]]:
-    """The reason the source cannot be parsed, if there is one, and its hits. Runs in the parser process, which has a time limit."""
+def check_python(source: str) -> tuple[str | None, list[Hit], dict | None]:
+    """The reason the source cannot be parsed, if there is one, its hits and what taint.py needs. Runs in the parser process, which has a time limit."""
+    # Imported here, because that module needs this one.
+    from .taint import extract
+
     try:
         with warnings.catch_warnings():
             # Such as an invalid escape sequence in a string.
             warnings.simplefilter("ignore")
             tree = ast.parse(source)
-        return None, list(python_hits(tree))
+        names = _Names(tree)
+        return None, list(python_hits(tree, names)), extract(tree, names)
     except (SyntaxError, ValueError):
-        return "syntax error", []
+        return "syntax error", [], None
     except (RecursionError, MemoryError):
-        return "nested too deeply to parse", []
+        return "nested too deeply to parse", [], None
 
 
 # JavaScript and TypeScript
@@ -1296,15 +1314,28 @@ NEWLINE = re.compile(r"\r\n|\r|\n")
 NOT_IN_TIME = "not parsed within"
 
 
-def _scan_python(file: str, text: str, parser: ParserProcess, skipped: list[dict] | None = None) -> list[dict]:
-    """The findings of a file. Raises ParserError when it cannot be parsed."""
-    reason, hits = parser.run(check_python, text)
+# Added to the body of a finding that is of no use to an attacker as the code is now.
+PROVEN = " Every value that gets here is a constant or was made safe for this use, so it is rated minor."
+
+
+def _read_python(text: str, parser: ParserProcess) -> tuple[list[Hit], dict]:
+    """The hits of a file and what taint.py needs of it. Raises ParserError when it cannot be parsed."""
+    reason, hits, flow = parser.run(check_python, text)
     if reason:
         raise ParserError(reason)
+    return [Hit(*hit) for hit in hits], flow
+
+
+def _python_findings(file: str, text: str, hits: list[Hit], verdicts: dict[tuple[int, str], dict], skipped: list[dict]) -> list[dict]:
+    """The findings of a file, with what solve() of taint.py says about its lines."""
     in_tests = bool(TEST_FILE.search(file))
-    hits = [Hit(*hit) for hit in hits]
+    known = {(hit.line, hit.rule) for hit in hits}
+    hits = [hit for hit in hits if not in_tests or hit.rule != HARD_CODED]
+    hits = [replace(hit, severity="minor", detail=PROVEN) if verdicts.get((hit.line, hit.rule), {}).get("confidence") == "low" else hit for hit in hits]
+    hits += [Hit(line, rule) for (line, rule), verdict in verdicts.items() if "trace" in verdict and (line, rule) not in known]
     # Python counts a lone \r as a line end.
-    return build_findings(file, NEWLINE.split(text), [hit for hit in hits if not in_tests or hit.rule != HARD_CODED], PYTHON_RULES, in_tests=in_tests, skipped=skipped)
+    findings = build_findings(file, NEWLINE.split(text), hits, PYTHON_RULES, in_tests=in_tests, skipped=skipped)
+    return [{**finding, "confidence": "medium", **verdicts.get((finding["line"], finding["rule"]), {})} for finding in findings]
 
 
 def _scan_js(file: str, text: str, skipped: list[dict] | None = None) -> tuple[str | None, list[dict]]:
@@ -1321,11 +1352,21 @@ def _scan_js(file: str, text: str, skipped: list[dict] | None = None) -> tuple[s
 
 
 def scan_sast(root: str) -> dict:
-    """Report risky code in the Python, JavaScript and TypeScript files of a repository."""
-    findings, skipped, timeouts = [], [], 0
+    """Report risky code in the Python, JavaScript and TypeScript files of a repository.
+
+    Each finding has a `confidence`: high when data from outside was followed to it, low when every value that gets there is harmless,
+    else medium. The first ones have a `trace`: [{file, line, what}], from where the data comes in to the call.
+    """
+    # Imported here, because that module needs this one.
+    from .taint import MAX_ALL_NODES, solve
+
+    skipped, timeouts, kept, nodes = [], 0, 0, 0
+    # Of each file in order. Those in Python have hits and their text instead of findings, until all of them are read.
+    read: list[tuple[str, str | None, list[dict], list[dict] | None, list[Hit], str]] = []
+    flows: dict[str, dict] = {}
     with ParserProcess() as parser:
         for name, reason, text in tracked_texts(root, lambda name: name.endswith((".py", *JS_FILES))):
-            found, left_out = [], []
+            found, left_out, hits = [], [], []
             if _is_generated(name, text):
                 reason = "generated"
             elif reason:
@@ -1335,7 +1376,13 @@ def scan_sast(root: str) -> dict:
             else:
                 try:
                     if name.endswith(".py"):
-                        found = _scan_python(name, text, parser, left_out)
+                        hits, flow = _read_python(text, parser)
+                        nodes += flow.get("count", 0)
+                        if nodes <= MAX_ALL_NODES and kept <= MAX_KEPT_BYTES:
+                            found, flows[name] = None, flow
+                        else:
+                            flows[name] = {"cut": ["the data flow was not followed, because the repository is too large for it"]}
+                            found = _python_findings(name, text, hits, {}, left_out)
                     else:
                         reason, found = _scan_js(name, text, left_out)
                 except ParserError as err:
@@ -1343,6 +1390,17 @@ def scan_sast(root: str) -> dict:
                     timeouts += reason.startswith(NOT_IN_TIME)
                 except (MemoryError, RecursionError):
                     reason = OUT_OF_MEMORY
-            skipped += [{"path": name, "reason": reason}] if reason else left_out
-            add_findings(findings, found, skipped)
-    return {"findings": findings, "skipped": skipped, "errors": []}
+            if found is not None or not (hits or any(f["sinks"] for f in flows[name].get("functions", {}).values())):
+                text = ""
+            kept += len(text)
+            read.append((name, reason, left_out, found, hits, text))
+    verdicts, not_followed = solve(flows)
+    findings: list[dict] = []
+    for name, reason, left_out, found, hits, text in read:
+        if found is None:
+            found = _python_findings(name, text, hits, verdicts.get(name, {}), left_out)
+        else:
+            found = [{**finding, "confidence": "medium"} for finding in found]
+        skipped += [{"path": name, "reason": reason}] if reason else left_out
+        add_findings(findings, found, skipped)
+    return {"findings": findings, "skipped": skipped + not_followed, "errors": []}

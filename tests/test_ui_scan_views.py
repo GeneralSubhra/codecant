@@ -8,7 +8,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from openaunt.gitdiff import _excluded_files, git
-from openaunt.scanners import antipatterns, crypto, iac, sast
+from openaunt.scanners import antipatterns, crypto, iac, sast, supplychain
 from openaunt.scanners.run import KINDS, identified
 from openaunt.ui.scans import path_filter, texts_of
 from test_scanner_run import LODASH, MALWARE, Osv, advisory, npm_lock
@@ -132,7 +132,7 @@ class GroupTest(ViewTestCase):
 
 class TextTest(ViewTestCase):
     def test_every_rule_with_advice_is_split_into_its_reason_and_its_fix(self):
-        for kind, rules in {"sast": {**sast.PYTHON_RULES, **sast.JS_RULES}, "iac": iac.RULES}.items():
+        for kind, rules in {"sast": {**sast.PYTHON_RULES, **sast.JS_RULES}, "iac": iac.RULES, "supplychain": supplychain.RULES}.items():
             for id, rule in rules.items():
                 parts = texts_of({"kind": kind, "rule": id, "body": rule.body})
                 self.assertEqual((f"{parts['why']} {parts['fix']}", parts["place"]), (rule.body, None), id)
@@ -146,6 +146,8 @@ class TextTest(ViewTestCase):
         for kind, body in [("complexity", "Its cyclomatic complexity is 5."), ("ai", "Use a limit."), ("sast", "Nothing to do here."), ("antipattern", "Of another version."), ("secrets", "")]:
             self.assertEqual(texts_of({"kind": kind, "rule": "x", "body": body}), {"why": body, "place": None, "fix": None})
         uses = "Refer to a full commit hash. Used here: a/b@v1 (line 3), c/d@Use v2 (line 4)."
+        named = texts_of({"kind": "supplychain", "body": f"{supplychain.RULES['OC-SC-LOCK-001'].body} 2 here: a 1.0, Use b 2.0."})
+        self.assertEqual((named["fix"][:20], named["place"]), ("Remove these entries", "2 here: a 1.0, Use b 2.0."))
         self.assertEqual(texts_of({"kind": "iac", "body": uses}), {"why": "", "place": "Used here: a/b@v1 (line 3), c/d@Use v2 (line 4).", "fix": "Refer to a full commit hash."})
 
 

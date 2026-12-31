@@ -180,9 +180,9 @@ td.end { text-align: right; white-space: nowrap; }
 .dot { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--control); }
 
 .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; background: var(--minor-bg); color: var(--minor); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.badge.critical, .badge.failed, .badge.High { background: var(--critical-bg); color: var(--critical); }
-.badge.major, .badge.incomplete, .badge.partial, .badge.missing, .badge.stale, .badge.Medium { background: var(--major-bg); color: var(--major); }
-.badge.done, .badge.complete, .badge.completed, .badge.passed, .badge.Low { background: var(--ok-bg); color: var(--ok); }
+.badge:is(.critical, .failed, .High, .exploited, .grade-E, .grade-F) { background: var(--critical-bg); color: var(--critical); }
+.badge:is(.major, .incomplete, .partial, .missing, .stale, .Medium, .grade-C, .grade-D) { background: var(--major-bg); color: var(--major); }
+.badge:is(.done, .complete, .completed, .passed, .Low, .grade-A, .grade-B) { background: var(--ok-bg); color: var(--ok); }
 /* The rating of cryptography, the class of a licence, and what is only a name. */
 .badge.rating-fix-now { background: var(--critical-bg); color: var(--critical); }
 .badge.rating-plan-migration, .badge.copyleft { background: var(--major-bg); color: var(--major); }
@@ -364,6 +364,8 @@ button.small { min-height: 28px; padding: 2px 10px; font-size: 13px; }
 /* The report of a scan */
 .kinds { display: grid; gap: 12px; }
 .kinds.security { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* Seven cards, so the last one is alone in its row. */
+.kinds.security > :last-child { grid-column: 1 / -1; }
 .kinds.quality { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .kinds.quality > :nth-child(-n + 2) { grid-column: span 2; }
 .unanswered p { margin: 8px 0 4px; overflow-wrap: anywhere; }
@@ -552,6 +554,7 @@ td.name small.one-line { width: 0; min-width: 100%; margin-top: 3px; overflow: h
 /* Charts */
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 14px; }
 .chart { position: relative; margin: 0; padding: 14px 16px; }
+.score-card + .chart { margin-top: 14px; }
 .chart figcaption { font-weight: 600; margin-bottom: 8px; }
 .chart svg { display: block; width: 100%; height: 220px; }
 .chart text { fill: var(--muted); font-size: 12px; }
@@ -582,6 +585,38 @@ td.name small.one-line { width: 0; min-width: 100%; margin-top: 3px; overflow: h
 .by-status :is(th, td) { padding: 7px 8px; }
 .by-status .legend { flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; }
 .readiness + .readiness { margin: 20px 0; }
+.graph { margin-bottom: 18px; }
+.graph > summary { cursor: pointer; font-weight: 600; }
+.graph > summary + * { margin-top: 12px; }
+.graph .field select { max-width: 100%; }
+.graph-scroll { max-height: 70vh; margin: 10px 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
+.graph-scroll > svg { display: block; }
+.graph-scroll path:not(.mark) { fill: none; stroke: var(--control); stroke-width: 1.5; }
+.graph-scroll path.to-target { stroke: var(--critical); }
+.graph-scroll path.gap { stroke-dasharray: 5 4; }
+.graph-scroll text.gap { fill: var(--muted); stroke: var(--canvas); stroke-width: 4px; paint-order: stroke; font-size: 12px; }
+.graph-scroll marker path:not(.mark) { fill: var(--control); stroke: none; }
+.graph-scroll text { fill: var(--text); font-size: 13px; }
+.graph-scroll :is(.below, .more) { font-size: 12px; }
+.graph-scroll .plain .below, .graph-scroll .more { fill: var(--muted); }
+.graph-scroll .node { --level: var(--control); --level-bg: var(--card); outline: none; }
+.graph-scroll .node[role="button"] { cursor: pointer; }
+.graph-scroll .node:is(.level-malicious, .level-critical) { --level: var(--critical); --level-bg: var(--critical-bg); }
+.graph-scroll .node.level-high { --level: var(--major); --level-bg: var(--major-bg); }
+.graph-scroll .node.level-medium { --level: var(--medium); --level-bg: var(--medium-bg); }
+.graph-scroll .node.level-low { --level: var(--minor); --level-bg: var(--minor-bg); }
+.graph-scroll .node rect { fill: var(--level-bg); stroke: var(--level); }
+.graph-scroll .node .mark { fill: var(--level); }
+.graph-scroll .node:focus rect { stroke: var(--accent); stroke-width: 3; }
+.graph-about { min-height: 1.5em; }
+.graph-list, .graph-list ul { margin: 4px 0; padding-left: 18px; border-left: 1px solid var(--line); list-style: none; }
+.graph-list { overflow-x: auto; }
+.graph-list li { margin: 6px 0; overflow-wrap: anywhere; }
+.lookup { margin-bottom: 10px; }
+.lookup legend { margin-bottom: 6px; }
+.switches .lookup .check + small { margin-left: 24px; }
+.advisories { margin-top: 18px; }
+.advisories td { padding: 8px 16px; }
 .charts > .whole { grid-column: 1 / -1; }
 .pad > .checklist { margin: 0 0 12px; padding: 0; list-style: none; }
 .checklist li { padding: 8px 0; border-top: 1px solid var(--line); }

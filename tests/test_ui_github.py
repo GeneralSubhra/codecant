@@ -1444,13 +1444,13 @@ class ReviewTest(GithubTestCase):
         repo = d.open()
         url = f"/repos/{repo['id']}"
         d.api("PUT", f"{url}/config", {"exclude": ["gen/**"], "effort": "low"})
-        self.assertEqual(d.get(f"{url}/full-preview"), {"downloaded": False, "aiReview": True, "osvLookup": True, "resolveUnpinned": False})
+        self.assertEqual(d.get(f"{url}/full-preview"), {"downloaded": False, "aiReview": True, "osvLookup": True, "localAdvisories": False, "resolveUnpinned": False})
         self.assertEqual((d.commands, os.path.exists(d.copy(repo))), ([], False))
 
         head = origin.commit({"c.js": "three\n"})
         done = d.run(repo, {"kind": "review", "target": "full"})
         self.assertEqual((done["status"], done["errors"], done["commit"], done["branch"]), ("done", [], head, "main"))
-        self.assertEqual(done["options"], {"target": "full", "exclude": ["gen/**"], "securityOnly": False, "model": "claude-sonnet-5-6", "effort": "low", "scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False})
+        self.assertEqual(done["options"], {"target": "full", "exclude": ["gen/**"], "securityOnly": False, "model": "claude-sonnet-5-6", "effort": "low", "scanAiReview": True, "scanOsvLookup": True, "scanLocalAdvisories": False, "scanResolveUnpinned": False})
         self.assertEqual(done["totals"], {"files": 4, "bytes": 24, "lines": 4, "skipped": {"excluded": 1}})
         self.assertEqual(done["progress"][:2], ["Downloading octo/app…", "Full review: 4 file(s), 0.0 KB, to send to Claude (Anthropic) at api.anthropic.com, model claude-sonnet-5-6; 1 file(s) skipped"])
         self.assertEqual(sorted(diffed(seen[0]["prompt"])), [".openaunt/rules.md", "b.js", "c.js", "old.js"])
