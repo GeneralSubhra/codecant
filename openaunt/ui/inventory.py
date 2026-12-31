@@ -9,7 +9,7 @@ from ..scanners.complexity import clean
 from ..scanners.crypto import AUTHENTICATED, KEY_BITS, MODES, NAME_PARTS, RATINGS, STRENGTHS, UNKNOWN, VERDICTS
 from ..scanners.dependencies import RELATIONS
 from ..triage import VERDICTS as VERDICTS_OF_TRIAGE
-from .scans import LEVELS, MAX_IN_ROW, SHOWN_SEVERITIES, STANDINGS, _status, advisories, count_by_severity, grouped, level_of, licence_standing, package_levels, relation_of, resolved_of, rule_of, shared_fix, shown_severity, verdict_of, vulnerable, with_states, worst
+from .scans import LEVELS, MAX_IN_ROW, SHOWN_SEVERITIES, STANDINGS, _status, advisories, count_by_severity, epss_text, grouped, level_of, licence_standing, package_levels, relation_of, resolved_of, rule_of, shared_fix, shown_severity, verdict_of, vulnerable, with_states, worst
 
 # ponytail: every request reads the stored lists of all repositories again. Keep them in memory if that gets slow.
 
@@ -378,18 +378,25 @@ def crypto_repository_row(repo: dict, stock: Stock | None, production: bool) -> 
 
 # Of the findings that match, those that a list can show. All are scored, so these are the most urgent ones.
 MAX_RANKED = 5000
-# Two factors come before any severity: a malicious package and a secret. All others are modifiers, which decide between findings of one severity.
-# Their weights must keep this: apart from the two overrides, the sum of all modifiers can never move a finding across a severity upward. So those that raise,
-# together with those that lower the finding above, come to less than the 100 between two severities. Only a verdict of a likely false positive with high
+# Two factors come before any severity: a malicious package and a secret. A package that is known to be exploited comes next: it is above every finding of the
+# next higher severity that is not, and below those two. All others are modifiers, which decide between findings of one severity.
+# Their weights must keep this: the sum of all modifiers can never move a finding across a severity upward. So those that raise a finding of any kind, together with
+# those that lower another one, come to less than the 100 between two severities. Only a verdict of a likely false positive with high
 # confidence moves a finding across, downward and by one severity: it is then among the findings of the next one, and still above those of the one after that.
 SEVERITY_POINTS = {"critical": 400, "high": 300, "medium": 200, "low": 100}
 # The three severities of the scanners on that scale, as in the assessment reports.
 LEVEL_OF = {"critical": "critical", "major": "high", "minor": "low"}
 # What the priority of a finding is the sum of, besides its severity: {<factor>: (points, name, reason)}. The weights are a choice of OpenAunt. They
-# are about facts that it has: nothing here says how likely an attack is, whether one was seen, or whether the code is reached.
+# are about facts that it has: nothing here says whether the code is reached. Without local data about exploitation the factors for it are left out, which means unknown.
 FACTORS = {
-    "malicious": (500, "Malicious package", "The package itself is reported as malicious, which comes before any severity."),
-    "secret": (500, "Exposed credential", "Whoever can read the code can use it until it is revoked, which comes before any severity."),
+    "malicious": (700, "Malicious package", "The package itself is reported as malicious, which comes before any severity."),
+    "secret": (700, "Exposed credential", "Whoever can read the code can use it until it is revoked, which comes before any severity."),
+    "exploited": (200, "Known to be exploited", "CISA has it in its list of exploited vulnerabilities since {added}, as of {date}. That puts it above all findings of the next severity that are not in it."),
+    "ransomware": (10, "Used in ransomware", "The same list says that ransomware campaigns have used it."),
+    "epss-high": (20, "Exploitation is likely", "EPSS gives a probability of {percent} that it is exploited within 30 days, as of {date}. These are the points from 50% on."),
+    "epss-raised": (12, "Exploitation is possible", "EPSS gives a probability of {percent} that it is exploited within 30 days, as of {date}. These are the points from 10% on."),
+    "epss-some": (5, "Some chance of exploitation", "EPSS gives a probability of {percent} that it is exploited within 30 days, as of {date}. These are the points from 1% on."),
+    "epss-low": (0, "Exploitation is unlikely", "EPSS gives a probability of {percent} that it is exploited within 30 days, as of {date}. Below 1% there are no points."),
     "audit-confirmed": (25, "Confirmed by the AI audit", "The audit followed the path from an entry point to this place and rated it confirmed."),
     "audit-likely": (10,"Path found by the AI audit", "The audit followed the path from an entry point to this place and rated it likely."),
     # For each point of the score.
@@ -400,15 +407,21 @@ FACTORS = {
     "triage-real": (15, "AI triage: real", "The model judged it to be real, with high confidence."),
     "triage-false-positive": (-10, "AI triage: likely false positive", "The model judged it to be a false positive, without high confidence."),
     "triage-surely-false": (-100, "AI triage: likely false positive, high confidence", "The model judged it to be a false positive, which counts as one severity less. That can be wrong, so it stays in the list."),
+    "confidence-high": (5, "Input traced", "Data from a request was followed to this call, and no check on the way was recognised. Checks in your own helper functions can be missed, so read the steps."),
+    "confidence-low": (-10, "Likely safe", "The scanner found only harmless values that get to this place."),
     "development": (-10, "Development only", "The package is used only for development."),
+    "direct": (3, "Direct dependency", "The project asks for this package itself, so its own code is more likely to use it."),
+    "transitive": (-3, "Transitive dependency", "Only another package needs this one, so the project is less likely to use the vulnerable part."),
     "fix": (5, "Fix available", "The advisory names a fixed version above the one in use, so there is a quick way to act on it."),
 }
+# The factors for EPSS and the probability from which on each counts, the highest first.
+EPSS_BANDS = {"epss-high": 0.5, "epss-raised": 0.1, "epss-some": 0.01, "epss-low": 0}
 # The rules for secrets whose pattern takes the live format only.
 LIVE_SECRETS = ("stripe-live-key",)
 # Of the web targets that are linked to a repository, the first of these that one has. "none" is for no target.
 HOT_ENVIRONMENTS = ("production", "non_production", "unknown", "none")
 # Those of a scan, of an audit and of the checks of web sites. Of `ai` only findings about security. The rules for cryptography report only what is rated fix-now.
-HOT_KINDS = ("secrets", "sca", "sast", "iac", "crypto", "ai", "pentest", "web")
+HOT_KINDS = ("secrets", "sca", "sast", "iac", "supplychain", "crypto", "ai", "pentest", "web")
 
 
 def is_hot(finding: dict) -> bool:
@@ -428,6 +441,9 @@ def _is_surely_false(finding: dict) -> bool:
 def priority(finding: dict, environment: str) -> tuple[int, list[dict]]:
     """The score of an open finding, and the factors [{name, value, reason}] that it is the sum of. `environment` is one of HOT_ENVIRONMENTS."""
     kind, level, triage, cvss = finding["kind"], hot_level(finding), finding.get("triage") or {}, finding.get("cvss") if finding["kind"] == "sca" else None
+    exploit = (finding.get("exploit") or {}) if kind == "sca" else {}
+    kev, epss = exploit.get("kev"), exploit.get("epss")
+    band = next(name for name, least in EPSS_BANDS.items() if epss >= least) if epss is not None else None
     # In the words of the kind. The points are a scale of their own.
     severity = f"{(finding['severity'] if kind != 'sca' else level).capitalize()} severity"
     if finding.get("securitySeverity"):
@@ -438,6 +454,13 @@ def priority(finding: dict, environment: str) -> tuple[int, list[dict]]:
         basis = f"The check rates it {finding['severity']}."
     applies = {
         "malicious": finding.get("malicious"),
+        "exploited": kev,
+        "ransomware": kev and kev["ransomware"],
+        **{name: name == band for name in EPSS_BANDS},
+        "confidence-high": kind == "sast" and finding.get("confidence") == "high",
+        "confidence-low": kind == "sast" and finding.get("confidence") == "low",
+        "direct": kind == "sca" and finding.get("relation") == "direct",
+        "transitive": kind == "sca" and finding.get("relation") == "transitive",
         "audit-confirmed": kind == "pentest" and finding.get("confidence") == "confirmed",
         "audit-likely": kind == "pentest" and finding.get("confidence") == "likely",
         "cvss": bool(cvss and round(cvss["score"])),
@@ -451,11 +474,11 @@ def priority(finding: dict, environment: str) -> tuple[int, list[dict]]:
         "development": kind == "sca" and (finding.get("devOnly") or finding.get("dev")),
         "fix": kind == "sca" and shared_fix(finding.get("version"), [finding.get("fixedVersions") or []]) is not None,
     }
+    facts = {"score": cvss and cvss["score"], "added": kev and kev["added"], "date": exploit.get("asOf"), "percent": epss_text(epss) if band else None}
     factors = [{"name": severity, "value": SEVERITY_POINTS[level], "reason": basis}]
     for factor, (points, name, reason) in FACTORS.items():
         if applies[factor]:
-            is_cvss = factor == "cvss"
-            factors.append({"name": name, "value": points * round(cvss["score"]) if is_cvss else points, "reason": reason.format(score=cvss["score"]) if is_cvss else reason})
+            factors.append({"name": name, "value": points * round(cvss["score"]) if factor == "cvss" else points, "reason": reason.format(**facts)})
     return sum(factor["value"] for factor in factors), factors
 
 

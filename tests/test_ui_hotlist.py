@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from openaunt.assessment import ADVICE
 from openaunt.scanners.run import KINDS, identified
 from openaunt.ui import inventory
-from openaunt.ui.inventory import FACTORS, SEVERITY_POINTS, hot_level, is_hot, package_levels, priority, ranked
+from openaunt.ui.inventory import EPSS_BANDS, FACTORS, SEVERITY_POINTS, hot_level, is_hot, package_levels, priority, ranked
 from openaunt.ui.store import iso_date, now_ms
 from test_ui_scans import ScanTestCase
 from test_ui_server import stored_run
@@ -35,6 +35,10 @@ def package(name="lodash", **more):
         "file": "package-lock.json", "title": f"Vulnerable dependency {name}", "package": name, "version": "1.0.0", "ecosystem": "npm", "dev": False, "direct": True, "advisory": f"GHSA-{name}", "aliases": [], "fixedVersions": [], "malicious": False,
         "published": None, "cvss": None, "securitySeverity": None, "securitySeverityBasis": "none", "devOnly": False, **more,
     })
+
+
+def exploit(epss=None, kev=False, ransomware=False):
+    return {"kev": {"added": "2026-01-02", "due": "2026-01-23", "ransomware": ransomware} if kev else None, "epss": epss, "percentile": epss, "asOf": "2026-12-01"}
 
 
 def scored(score, level, name="lodash", **more):
@@ -76,49 +80,93 @@ class ScoreTest(unittest.TestCase):
             "triage-surely-false": (found(triage=SURELY_FALSE), "none"),
             "development": (package(devOnly=True), "none"),
             "fix": (package(fixedVersions=["2.0.0"]), "none"),
+            "exploited": (package(exploit=exploit(kev=True)), "none"),
+            **{band: (package(exploit=exploit(least)), "none") for band, least in EPSS_BANDS.items()},
+            "confidence-high": (found(confidence="high"), "none"),
+            "confidence-low": (found(confidence="low"), "none"),
+            "direct": (package(relation="direct"), "none"),
+            "transitive": (package(relation="transitive"), "none"),
         }
         for factor, (finding, environment) in cases.items():
             points, name, _ = FACTORS[factor]
             self.assertEqual(self.names(finding, environment), {"No severity data" if finding["kind"] == "sca" else "Major severity": 300, name: points}, factor)
         live = self.names(found("secrets", fingerprint="stripe-live-key:1a2b3c4d"))
-        self.assertEqual(live, {"Major severity": 300, FACTORS["secret"][1]: 500, FACTORS["live-secret"][1]: 10})
-        self.assertEqual(set(FACTORS), {*cases, "live-secret", "cvss"})
+        self.assertEqual(live, {"Major severity": 300, FACTORS["secret"][1]: 700, FACTORS["live-secret"][1]: 10})
+        self.assertEqual(set(FACTORS), {*cases, "live-secret", "cvss", "ransomware"})
 
     def test_what_changes_nothing(self):
         same = {"Major severity": 300}
-        for finding in (found(triage={**REAL, "confidence": "medium"}), found(triage={**FALSE, "verdict": "uncertain"}), found(triage=None), found("pentest")):
+        for finding in (found(triage={**REAL, "confidence": "medium"}), found(triage={**FALSE, "verdict": "uncertain"}), found(triage=None), found("pentest"), found(confidence="medium"), found("iac", confidence="high")):
             self.assertEqual(self.names(finding), same)
         for environment in ("non_production", "unknown"):
             self.assertEqual(self.names(found(), environment), same)
             self.assertEqual(self.names(found("web"), environment), same)
 
     def test_factors_add_up(self):
-        self.assertEqual(sum(self.names(scored(9.8, "critical", devOnly=True, fixedVersions=["2"], malicious=True, triage=FALSE), "production").values()), 400 + 500 + 10 + 20 - 10 - 10 + 5)
+        self.assertEqual(sum(self.names(scored(9.8, "critical", devOnly=True, fixedVersions=["2"], malicious=True, triage=FALSE), "production").values()), 400 + 700 + 10 + 20 - 10 - 10 + 5)
         self.assertEqual(sum(self.names(found("pentest", severity="critical", confidence="likely"), "production").values()), 430)
 
-    def test_only_the_two_overrides_cross_a_severity_upward(self):
-        """Over all combinations of the modifiers, also those that no finding has now."""
+    def test_what_crosses_a_severity_upward(self):
+        """Over all combinations of the modifiers that a finding of each kind can have."""
         overrides = {"malicious", "secret"}
         # The score of a package gives up to 10 of its points.
         values = {name: points * (10 if name == "cvss" else 1) for name, (points, _, _) in FACTORS.items() if name not in overrides}
-        # Only one of each can apply, and the format of a credential only to a secret.
-        choices = [("audit-confirmed", "audit-likely"), ("production-repository", "production-target"), ("triage-real", "triage-false-positive", "triage-surely-false"), ("cvss",), ("development",), ("fix",)]
-        self.assertEqual({name for names in choices for name in names} | {"live-secret"}, values.keys())
-        sums = [(sum(values[name] for name in chosen if name), "triage-surely-false" in chosen) for chosen in itertools.product(*((None, *names) for names in choices))]
+        # Only one of each can apply.
+        shared = [("production-repository", "production-target"), ("triage-real", "triage-false-positive", "triage-surely-false")]
+        choices = {
+            "sca": [*shared, ("cvss",), ("development",), ("fix",), tuple(EPSS_BANDS), ("direct", "transitive")],
+            "sast": [*shared, ("confidence-high", "confidence-low")],
+            "pentest": [*shared, ("audit-confirmed", "audit-likely")],
+            "secrets": [*shared, ("live-secret",)],
+        }
+        self.assertEqual({name for groups in choices.values() for names in groups for name in names} | {"exploited", "ransomware"}, values.keys())
+        sums = [(sum(values[name] for name in chosen if name), "triage-surely-false" in chosen) for groups in choices.values() for chosen in itertools.product(*((None, *names) for names in groups))]
         most = max(total for total, _ in sums)
         usual = min(total for total, is_lowered in sums if not is_lowered)
         lowered = min(total for total, _ in sums)
         points = list(SEVERITY_POINTS.values())
         for higher, lower in zip(points, points[1:]):
-            self.assertLess(most + values["live-secret"], higher - lower)
             # Not even above the lowest finding of the next severity.
             self.assertLess(lower + most, higher + usual)
+            # But the least one that is known to be exploited is above the most urgent one of the next severity that is not.
+            self.assertGreater(lower + usual + values["exploited"], higher + most)
         for higher, two_below in zip(points, points[2:]):
             # A likely false positive goes down by one severity and not by two.
             self.assertGreater(higher + lowered, two_below + most)
         self.assertEqual(values["triage-surely-false"], -min(a - b for a, b in zip(points, points[1:])))
         for name in overrides:
-            self.assertGreater(points[-1] + FACTORS[name][0] + lowered, points[0] + most)
+            self.assertGreater(points[-1] + FACTORS[name][0] + lowered, points[0] + most + values["exploited"] + values["ransomware"])
+
+    def test_without_the_new_fields_the_order_is_as_before(self):
+        """The points of the two overrides grew by 200, to make room for what is known to be exploited, and nothing else changed for these findings."""
+        triages, environments = (None, REAL, FALSE, SURELY_FALSE), ("none", "production")
+        findings = [found(kind, severity=severity, triage=triage) for kind in ("sast", "iac", "web", "secrets") for severity in inventory.LEVEL_OF for triage in triages]
+        findings += [found("pentest", severity=severity, confidence=confidence, triage=triage) for severity in inventory.LEVEL_OF for confidence in ("confirmed", "likely") for triage in triages]
+        findings += [scored(score, level, devOnly=dev, fixedVersions=fixed, malicious=malicious, triage=triage) for score, level in ((9.8, "critical"), (7.0, "high"), (5.0, "medium"), (0.1, "low")) for dev in (True, False) for fixed in ([], ["2.0.0"]) for malicious in (True, False) for triage in triages]
+        before = {"malicious": 500, "secret": 500}
+        old_factors = {name: (before.get(name, points), *more) for name, (points, *more) in FACTORS.items()}
+        now, then = [], []
+        for finding, environment in itertools.product(findings, environments):
+            now.append(priority(finding, environment)[0])
+            with mock.patch.dict(FACTORS, old_factors):
+                then.append(priority(finding, environment)[0])
+        by_now, by_then = (sorted(range(len(now)), key=lambda i: -scores[i]) for scores in (now, then))
+        self.assertEqual(by_now, by_then)
+        self.assertEqual({name: FACTORS[name][0] for name in ("audit-confirmed", "audit-likely", "cvss", "production-repository", "production-target", "live-secret", "triage-real", "triage-false-positive", "triage-surely-false", "development", "fix")},
+                         {"audit-confirmed": 25, "audit-likely": 10, "cvss": 1, "production-repository": 20, "production-target": 20, "live-secret": 10, "triage-real": 15, "triage-false-positive": -10, "triage-surely-false": -100, "development": -10, "fix": 5})
+
+    def test_exploitation_is_shown_with_its_source(self):
+        for epss, name in [(0.974, "epss-high"), (0.5, "epss-high"), (0.4999, "epss-raised"), (0.1, "epss-raised"), (0.0999, "epss-some"), (0.01, "epss-some"), (0.0099, "epss-low"), (0.0, "epss-low")]:
+            self.assertEqual(self.names(package(exploit=exploit(epss))), {"No severity data": 300, FACTORS[name][1]: FACTORS[name][0]}, epss)
+        reasons = {f["name"]: f["reason"] for f in priority(package(exploit=exploit(0.4999, kev=True)), "none")[1]}
+        self.assertIn("49.9%", reasons["Exploitation is possible"])
+        self.assertIn("2026-12-01", reasons["Exploitation is possible"])
+        self.assertIn("since 2026-01-02, as of 2026-12-01", reasons["Known to be exploited"])
+        self.assertIn("less than 0.1%", priority(package(exploit=exploit(0.0004)), "none")[1][-1]["reason"])
+        # Listed nowhere, or no data at all: no points and no claim.
+        for nothing in (exploit(None), None):
+            self.assertEqual(self.names(package(exploit=nothing)), {"No severity data": 300})
+        self.assertEqual(self.names(found(exploit=exploit(0.9, kev=True))), {"Major severity": 300})
 
 
 class OrderTest(unittest.TestCase):
@@ -156,6 +204,13 @@ class OrderTest(unittest.TestCase):
         rows = [row(found("secrets", title="secret", severity="minor", fingerprint="github-token:1")), row(package(title="malicious", malicious=True, securitySeverity="low", devOnly=True)), row(found("pentest", title="best", severity="critical", confidence="confirmed", triage=REAL), environment="production")]
         self.assertEqual(self.order(*rows)[2], "best")
 
+    def test_what_is_known_to_be_exploited_is_above_the_next_severity_and_below_the_overrides(self):
+        used = package(title="exploited", securitySeverity="medium", devOnly=True, relation="transitive", exploit=exploit(kev=True))
+        likely = {**scored(8.9, "high", fixedVersions=["2.0.0"], relation="direct", exploit=exploit(0.99)), "title": "likely"}
+        worst = {**scored(10.0, "critical", fixedVersions=["2.0.0"], relation="direct", exploit=exploit(0.99, kev=True, ransomware=True)), "title": "worst"}
+        rows = [row(likely, environment="production"), row(used), row(worst, environment="production"), row(found("secrets", title="secret", severity="minor", fingerprint="github-token:1", triage=FALSE)), row(package(title="malicious", malicious=True, securitySeverity="low", devOnly=True))]
+        self.assertEqual(self.order(*rows)[2:], ["worst", "exploited", "likely"])
+
     def test_a_development_package_is_below_the_same_one_in_production_and_a_higher_score_above(self):
         self.assertEqual(self.order(row(scored(9.8, "critical", "dev", devOnly=True)), row(scored(9.8, "critical", "used")), row(scored(9.0, "critical", "less"))), [f"Vulnerable dependency {name}" for name in ("used", "less", "dev")])
 
@@ -173,7 +228,7 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(sorted(r["id"] for r in rows), ["T-OC-WEB-1", "aa-k", "aa-k-2"])
 
     def test_which_findings_are_listed(self):
-        self.assertEqual({kind for kind in (*KINDS, "pentest", "web") if is_hot(found(kind))}, {"secrets", "sca", "sast", "iac", "crypto", "ai", "pentest", "web"})
+        self.assertEqual({kind for kind in (*KINDS, "pentest", "web") if is_hot(found(kind))}, {"secrets", "sca", "sast", "iac", "supplychain", "crypto", "ai", "pentest", "web"})
         self.assertFalse(is_hot(found("ai", category="bug")))
         self.assertEqual(hot_level(found(severity="minor")), "low")
 
@@ -231,8 +286,8 @@ class HotlistTest(HotlistTestCase):
         d, one, two, three = self.built()
         answer = self.hot(d)
         self.assertEqual([(i["rank"], i["score"], i["kind"], i["finding"]["title"], i["repoId"]) for i in answer["items"]], [
-            (1, 920, "secrets", "GitHub token", one["id"]),
-            (2, 920, "sca", "Vulnerable dependency lodash", one["id"]),
+            (1, 1120, "secrets", "GitHub token", one["id"]),
+            (2, 1120, "sca", "Vulnerable dependency lodash", one["id"]),
             (3, 435, "sca", "Vulnerable dependency tool", one["id"]),
             (4, 410, "sast", "shell", one["id"]),
             (5, 345, "pentest", "Injection", one["id"]),
@@ -392,7 +447,7 @@ class OverviewTest(HotlistTestCase):
         given = self.details(d)
         self.assertEqual(given["repositories"], {"registered": 4, "scanned": 2, "never": 1, "failed": 1, "running": 0, "incomplete": 1})
         self.assertEqual((given["security"]["open"], given["security"]["byLevel"]), (5, {"critical": 2, "high": 2, "medium": 1, "low": 0}))
-        self.assertEqual({row["kind"]: row["open"] for row in given["security"]["kinds"]}, {"secrets": 1, "sca": 2, "sast": 1, "iac": 0, "crypto": 0, "ai": 0, "pentest": 0, "web": 1})
+        self.assertEqual({row["kind"]: row["open"] for row in given["security"]["kinds"]}, {"secrets": 1, "sca": 2, "sast": 1, "iac": 0, "supplychain": 0, "crypto": 0, "ai": 0, "pentest": 0, "web": 1})
         self.assertEqual(given["security"]["open"], d.get("/hotlist")["of"])
         quality = {row["kind"]: row for row in given["quality"]["kinds"]}
         self.assertEqual((given["quality"]["open"], quality.keys()), (4, {"complexity", "docstrings", "deadcode", "duplicates", "antipattern", "ai"}))

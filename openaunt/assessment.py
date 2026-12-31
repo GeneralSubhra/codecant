@@ -36,7 +36,7 @@ from typing import Any
 from . import __version__
 from .cvss import base_score, parse_vector, rating
 from .dast import CHECKS, USER_AGENT
-from .scanners import crypto, iac, sast
+from .scanners import crypto, iac, sast, supplychain
 from .scanners.complexity import clean
 from .ui.report import _escape_html
 from .ui.scans import same_title
@@ -126,8 +126,12 @@ SCANNER_CWES = {
     "sast": {int(rule.cwe[4:]) for rule in (*sast.PYTHON_RULES.values(), *sast.JS_RULES.values()) if rule.cwe},
     "iac": {int(rule.cwe[4:]) for rule in iac.RULES.values() if rule.cwe},
     "crypto": {int(rule.cwe[4:]) for rule in crypto.RULES.values() if rule.cwe},
+    # Only integrity: its rules on paths, TLS and SHA-1 look at manifests, and would claim that the code was examined for these.
+    "supplychain": {int(rule.cwe[4:]) for rule in supplychain.RULES.values() if rule.cwe} & {*OWASP_CWES["A08"]},
     **{kind: {cwe} for kind, cwe in SCANNER_CWE.items()},
 }
+# What the static analysis looks for in Python files only. A stored scan does not say which languages the repository has.
+PYTHON_ONLY = {918}
 SCANNER_CATEGORIES = {
     **{kind: {CATEGORY_OF[cwe] for cwe in cwes if cwe in CATEGORY_OF} for kind, cwes in SCANNER_CWES.items()},
     **{kind: {category} for kind, category in SCANNER_CATEGORY.items()},
@@ -1215,7 +1219,7 @@ def _examined_by(register: list[dict], runs: list[dict]) -> dict[str, list[str]]
         for category in AUDIT_CATEGORIES:
             by[category].append("source-code audit" if complete else "source-code audit, in part")
     for category in OWASP:
-        if scanners := _scanners_for(runs, lambda kind: category in SCANNER_CATEGORIES.get(kind, ())):
+        if scanners := _scanners_for(runs, lambda kind: category in SCANNER_CATEGORIES.get(kind, ()), {*OWASP_CWES[category]} <= PYTHON_ONLY):
             by[category].append(scanners)
     sites = _sites(runs)
     evaluated = {rule for checks in sites.values() for rule in _evaluated(checks)}
@@ -1736,11 +1740,11 @@ def _compliance(register: list[dict], by: dict[str, list[str]]) -> list[dict]:
     return rows
 
 
-def _scanners_for(runs: list[dict], covers: Callable[[str], bool]) -> str:
+def _scanners_for(runs: list[dict], covers: Callable[[str], bool], python_only: bool) -> str:
     """The scanners that ran and look for something, and whether they saw all of it."""
     scans = [run for run in runs if run["source"] == SCAN and run["examined"]]
     names = sorted({kind for run in scans for kind in run["examinedKinds"] if covers(kind)})
-    return f"repository scanners ({', '.join(names)})" + ("" if all(run["complete"] for run in scans) else ", in part") if names else ""
+    return f"repository scanners ({', '.join(names)}{', Python code only' if python_only else ''})" + ("" if all(run["complete"] for run in scans) else ", in part") if names else ""
 
 
 def _row_examined(source: str, cwes: Sequence[int], rules: Sequence[str], runs: list[dict]) -> str:
@@ -1748,7 +1752,7 @@ def _row_examined(source: str, cwes: Sequence[int], rules: Sequence[str], runs: 
     mine = [run for run in runs if run["source"] == source and run["examined"]]
     if source == CODE:
         audit = ("source-code audit" if all(run["complete"] for run in mine) else "source-code audit, in part") if mine else ""
-        return "; ".join(filter(None, (audit, _scanners_for(runs, lambda kind: bool({*cwes} & SCANNER_CWES.get(kind, set()))))))
+        return "; ".join(filter(None, (audit, _scanners_for(runs, lambda kind: bool({*cwes} & SCANNER_CWES.get(kind, set())), {*cwes} <= PYTHON_ONLY))))
     evaluated = {rule for checks in _sites(runs).values() for rule in _evaluated(checks)} if source == WEB else {rule for run in mine for rule in rules if rule not in run["notChecked"]}
     count = len(evaluated & {*rules})
     return f"{count} of {_number(len(rules), 'rule')}{' on at least one site' if len(_sites(runs)) > 1 and source == WEB else ''}" if count else ""

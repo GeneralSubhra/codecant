@@ -21,7 +21,7 @@ import httpx2
 from openaunt import audit, chat, llm
 from openaunt.audit import AUDIT_SYSTEM, SURFACE, run_audit
 from openaunt.gitdiff import git_environment
-from openaunt.llm import PROVIDERS, BadCredentials, Malformed, ProviderFailed, RateLimited, Refused, SchemaRejected, ToolsRejected, UnknownModel, Unreachable, connect
+from openaunt.llm import PROVIDERS, BadCredentials, ContextFull, Malformed, ProviderFailed, RateLimited, Refused, SchemaRejected, ToolsRejected, UnknownModel, Unreachable, connect
 from openaunt.review import FINDINGS, PLAN, SYSTEM, anthropic_stage, describe, is_auth_error, review
 from openaunt.triage import ANSWER, TRIAGE_SYSTEM, triage_findings
 from test_audit import TEN, candidate, entry, surface
@@ -181,6 +181,22 @@ class ClaudeTest(Case):
 
 
 class TranslationTest(Case):
+    def test_provider_never_receives_token_or_private_key_window(self):
+        token = "gh" + "p_" + "a1" * 18
+        body = "sensitiveMaterial" * 4
+        key = "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----"
+        root = temp_repo(self, {"a.py": key + "\nkeep_this\n" + token})
+        first = said("Reading", [("c1", "read_file", {"path": "a.py", "offset": 2}), ("c2", "grep", {"pattern": "ghp_|sensitiveMaterial"})])
+        provider = self.provider([first, said({"findings": []})])
+        stage = anthropic_stage(model="a-model", effort="low", root=root, client=connected(provider).open(), guidance={"rules": token})
+        stage("diff " + token + " # openaunt:allow-secret", FINDINGS)
+        sent = json.dumps(provider.bodies)
+        self.assertNotIn(token, sent)
+        self.assertNotIn(body, sent)
+        self.assertIn("potential key material redacted", sent)
+        self.assertIn("4\\tkeep_this", sent)
+        self.assertIn("ghp_", sent)
+
     def test_a_review_turn_with_two_tool_calls_in_both_directions(self):
         root = temp_repo(self, {"a.py": "one\ntwo\n"})
         # With fields that nobody here knows, at several depths, as one provider needs back what it put there.
@@ -220,7 +236,7 @@ class TranslationTest(Case):
 
     def test_the_header_and_the_token_limit_of_each_provider(self):
         limits = {"openai": "max_completion_tokens", "azure": "max_completion_tokens"}
-        for id in PROVIDERS.keys() - {"anthropic"}:
+        for id in PROVIDERS.keys() - {"anthropic", "ollama"}:
             with self.subTest(id):
                 _, _, request = self.ask(said({"hypotheses": []}), id=id)
                 name = limits.get(id, "max_tokens")
@@ -236,6 +252,32 @@ class TranslationTest(Case):
         with self.assertRaises(BadCredentials) as raised:
             connect("openai", "m", env={}).open()
         self.assertRegex(describe(raised.exception), r"\ANot signed in to GPT \(OpenAI\) at api\.openai\.com: there is no key\. .*OPENAI_API_KEY")
+
+    def test_sarvam(self):
+        client = connect("sarvam", "glm5.3", env={"SARVAM_API_KEY": KEY, "OPENAUNT_API_KEY": "other"}).open()
+        replies = [said({"hypotheses": []})[1], {"object": "list", "data": [{"id": "glm5.3", "context_length": 1, "supports_tools": True, "access": "standard"}]}]
+        asked = []
+
+        def answer(request, timeout):
+            asked.append(request)
+            response = io.BytesIO(json.dumps(replies.pop(0)).encode())
+            response.status, response.headers = 200, {}
+            return response
+
+        with mock.patch.object(client._opener, "open", answer):
+            client.send(model="glm5.3", system="S", messages=[], schema=PLAN, max_tokens=9, effort="")
+            self.assertEqual(client.models(), ["glm5.3"])
+        self.assertEqual([request.full_url for request in asked], ["https://api.sarvam.ai/v2/chat/completions", "https://api.sarvam.ai/v2/models"])
+        for request in asked:
+            self.assertEqual((request.get_header("Authorization"), request.get_header("Api-subscription-key")), (f"Bearer {KEY}", KEY))
+        self.assertEqual(json.loads(asked[0].data)["max_tokens"], 9)
+        # The variable of the version before this one, and one that a saved choice names.
+        self.assertEqual(connect("sarvam", "m", env={"OPENAUNT_API_KEY": KEY}).key, KEY)
+        self.assertEqual(connect("sarvam", "m", variable="MY_KEY", env={"MY_KEY": KEY}).key, KEY)
+        with self.assertRaisesRegex(BadCredentials, "set SARVAM_API_KEY to a key"):
+            connect("sarvam", "m", env={}).open()
+        with mock.patch.dict(os.environ, {"SARVAM_API_KEY": KEY}):
+            self.assertNotIn("SARVAM_API_KEY", git_environment())
 
     def test_the_effort_is_sent_only_when_the_user_chose_one(self):
         for effort in ["", "none", "high"]:
@@ -279,6 +321,141 @@ class StructuredAnswerTest(Case):
         for answer, message in [(said("{", reason="length"), "ran out of output tokens"), (said("", reason="content_filter"), r"stopped early \(refusal\)"), (said(None, refusal="no"), r"stopped early \(refusal\)"), (said("x"), "is not JSON")]:
             with self.assertRaisesRegex(RuntimeError, message):
                 anthropic_stage(model="m", effort="low", root=root, client=connected(self.provider([answer])).open())("hi", PLAN)
+
+
+def ollama(content="", calls=(), reason="stop", **more):
+    """An answer of /api/chat. `calls` are (name, arguments)."""
+    message = {"role": "assistant", "content": content if isinstance(content, str) else json.dumps(content), "thinking": "hm"}
+    if calls:
+        message["tool_calls"] = [{"function": {"name": name, "arguments": arguments}} for name, arguments in calls]
+    return 200, {"model": "m", "message": message, "done": True, "done_reason": reason, "prompt_eval_count": 7, "eval_count": 3, **more}
+
+
+VERSION = 200, {"version": "0.40.26"}
+
+
+class OllamaTest(Case):
+    def connected(self, *answers, version=VERSION, **options):
+        provider = self.provider([version, *answers])
+        return provider, connected(provider, "ollama", "qwen:7b", **options)
+
+    def stage(self, connection, files={"a.py": "one\ntwo\n"}):
+        return anthropic_stage(model="qwen:7b", effort="low", root=temp_repo(self, files), client=connection.open())
+
+    def test_the_address_and_the_key(self):
+        connection = connect("ollama", "m", env={})
+        self.assertEqual((connection.address, connection.has_credentials()), ("http://127.0.0.1:11434/v1", True))
+        self.assertEqual(connection.place, "Ollama at 127.0.0.1:11434")
+        for model in ["gpt-oss:120b-cloud", "gemma4:cloud"]:
+            self.assertIn("runs at ollama.com", connect("ollama", model, env={}).place)
+        # With and without the /v1 of the compatible API.
+        for path in ["/v1", ""]:
+            provider = self.provider([(200, {"data": [{"id": "b"}, {"id": "a:1"}]})])
+            self.assertEqual(llm.list_models(connect("ollama", "any", address=provider.url.removesuffix("/v1") + path, env={})), ["a:1", "b"])
+            self.assertEqual((provider.requests[0]["path"], "authorization" in provider.requests[0]["headers"]), ("/v1/models", False))
+
+    def test_a_review_turn_and_what_forbids_cutting(self):
+        provider, connection = self.connected(ollama(calls=[("read_file", {"path": "a.py", "offset": 2})]), ollama({"findings": []}), effort="none")
+        self.assertEqual(self.stage(connection)("the diff", FINDINGS), {"findings": []})
+        self.assertEqual([r["path"] for r in provider.requests], ["/api/version", "/api/chat", "/api/chat"])
+        _, one, two = provider.bodies
+        self.assertEqual({key: one[key] for key in one.keys() - {"messages", "tools"}}, {"model": "qwen:7b", "stream": False, "truncate": False, "shift": False, "options": {"num_predict": 16000}, "think": False})
+        self.assertEqual([tool["function"]["name"] for tool in one["tools"]], ["read_file", "grep", "list_files"])
+        self.assertEqual(two["messages"][2]["tool_calls"], [{"function": {"name": "read_file", "arguments": {"path": "a.py", "offset": 2}}}])
+        self.assertEqual(two["messages"][3], {"role": "tool", "tool_call_id": "call_0", "content": "2\ttwo\n3\t", "tool_name": "read_file"})
+
+    def test_a_last_answer_that_is_no_json_is_asked_for_again_with_the_schema(self):
+        provider, connection = self.connected(ollama("All is well."), ollama({"findings": []}))
+        self.assertEqual(self.stage(connection)("the diff", FINDINGS), {"findings": [], "secondTry": True})
+        self.assertEqual((provider.bodies[2]["format"], "tools" in provider.bodies[2]), (FINDINGS, False))
+        self.assertEqual([m["content"] for m in provider.bodies[2]["messages"][1:]], ["the diff", "All is well.", chat.AGAIN])
+
+    def test_an_empty_or_unfinished_answer_is_no_clean_review(self):
+        read = ollama(calls=[("read_file", {"path": "a.py"})])
+        for last in [ollama(""), ollama(" \n"), ollama({"findings": []}, done=False)]:
+            provider, connection = self.connected(read, last, ollama({"findings": []}))
+            result = review([{"path": "a.py", "diff": "+one\n"}], self.stage(connection))
+            self.assertEqual((result["findings"], len(result["errors"]), len(provider.requests)), ([], 1, 3))
+        # The second request has what the tools said.
+        provider, connection = self.connected(read, ollama("I found nothing."), ollama({"findings": []}))
+        self.stage(connection)("the diff", FINDINGS)
+        self.assertEqual([m["role"] for m in provider.bodies[3]["messages"]], ["system", "user", "assistant", "tool", "assistant", "user"])
+
+    def test_a_part_of_a_review_that_needed_a_second_try_is_named(self):
+        for first, said_so in [("I need to read more.", True), ({"findings": []}, False)]:
+            _, connection = self.connected(ollama(first), ollama({"findings": []}))
+            progress = []
+            review([{"path": "a.py", "diff": "+one\n"}], self.stage(connection), progress.append)
+            self.assertEqual([line for line in progress if "first try" in line], ["a.py: the model did not finish its answer in the first try; the result may be incomplete"] if said_so else [])
+
+    def test_a_request_that_does_not_fit_is_an_error_of_the_review_and_never_a_clean_result(self):
+        for refusal in [
+            failed(400, "the prompt is longer than the context length currently available to the model; shorten the prompt"),
+            (400, {"error": "the input length exceeds the context length"}),
+            (500, {"error": "request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it"}),
+            # The window was full before the answer was complete.
+            ollama('{"findings": []', reason="length"),
+        ]:
+            _, connection = self.connected(refusal)
+            result = review([{"path": "a.py", "diff": "+one\n"}], self.stage(connection))
+            self.assertEqual((result["findings"], len(result["errors"])), ([], 1))
+            self.assertRegex(result["errors"][0], "longer than the context window that Ollama gives the model qwen:7b.*OLLAMA_CONTEXT_LENGTH")
+        # That is the limit of the feature, not of the window.
+        _, connection = self.connected(ollama("{", reason="length", eval_count=16000))
+        with self.assertRaisesRegex(RuntimeError, "ran out of output tokens"):
+            self.stage(connection)("hi", PLAN)
+        self.assertFalse(ContextFull.may_pass)
+
+    def test_a_version_that_cuts_prompts_silently_is_not_used(self):
+        for version, message in [("0.12.5", "Update Ollama to 0.12.6"), ("x", "does not say which version")]:
+            provider, connection = self.connected(version=(200, {"version": version}))
+            with self.assertRaisesRegex(llm.LlmError, message):
+                self.stage(connection)("hi", PLAN)
+            self.assertEqual(len(provider.requests), 1)
+        for version in ["0.12.6", "0.13.0-rc1", "0.0.0"]:
+            _, connection = self.connected(ollama({"hypotheses": []}), version=(200, {"version": version}))
+            self.assertEqual(self.stage(connection)("hi", PLAN), {"hypotheses": []})
+
+    def test_errors_and_answers_in_another_format(self):
+        for answer, kind in [
+            ((404, {"error": "model 'm' not found"}), UnknownModel), ((400, {"error": '"m" does not support tools'}), ToolsRejected), ((200, {"done": True}), Malformed),
+            ((200, {"message": {"tool_calls": [1]}}), Malformed), ((200, {"message": {"content": 1}}), Malformed), ((200, {"message": {"tool_calls": [{"function": {}}]}}), Malformed),
+        ]:
+            _, connection = self.connected(answer)
+            with self.assertRaises(kind):
+                connection.open().send(model="m", system="S", messages=[], schema=PLAN, max_tokens=9, effort="")
+
+    def test_no_secret_is_sent_to_a_local_model_either(self):
+        token = "gh" + "p_" + "a1" * 18
+        provider, connection = self.connected(ollama(calls=[("read_file", {"path": "a.py"})]), ollama({"findings": []}))
+        self.stage(connection, {"a.py": f"x = '{token}'\n"})(f"diff {token}", FINDINGS)
+        self.assertNotIn(token, json.dumps(provider.bodies))
+        self.assertIn("ghp_", json.dumps(provider.bodies[2]))
+
+    def test_one_request_at_a_time(self):
+        now, most, lock = [0], [0], threading.Lock()
+
+        def answer(body):
+            if body is None:
+                return VERSION
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            threading.Event().wait(0.05)
+            with lock:
+                now[0] -= 1
+            return ollama({"findings": []})
+
+        provider = self.provider(answer)
+        files = [{"path": f"{i}.py", "diff": "+one\n"} for i in range(16)]
+        stage = self.stage(connected(provider, "ollama"))
+        self.assertEqual(review(files, lambda prompt, schema: {"hypotheses": []} if schema is PLAN else stage(prompt, schema))["errors"], [])
+        self.assertEqual((most[0], len(provider.requests)), (1, 5))
+
+    def test_the_test_of_a_connection(self):
+        _, connection = self.connected(ollama(calls=[("ready", {"word": "ok"})]))
+        found = llm.probe(connection)
+        self.assertEqual((found["reached"], found["tools"], found["schema"], found["error"]), (True, "yes", "unknown", None))
 
 
 class ErrorTest(Case):

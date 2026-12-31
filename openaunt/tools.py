@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import legacy
+from .secretscan import mask_key_blocks, redact_for_model
 from .gitdiff import JS_SPACE, GitError, _excluded_files, git, in_place, long_path, read_text, real_path, require_exact_names
 
 # ponytail: output past this is cut off, not paged. Narrow the search or use offset and limit to see more.
@@ -133,7 +134,9 @@ def read_file(root: str, args: dict, tracked_only: bool = False, exclude: Sequen
     file = long_path(real)
     if _attempt("the file could not be read", lambda: os.path.getsize(file)) > MAX_FILE_BYTES:
         raise ValueError("the file could not be read")
-    lines = _attempt("the file could not be read", lambda: read_text(file)).split("\n")
+    # Mask key blocks before selecting a window that may omit their header.
+    raw = _attempt("the file could not be read", lambda: read_text(file))
+    lines = mask_key_blocks(raw).split("\n")
     offset, limit = args.get("offset"), args.get("limit")
     start = 1 if offset is None else _js_number(offset)
     if math.isnan(start):
@@ -144,7 +147,7 @@ def read_file(root: str, args: dict, tracked_only: bool = False, exclude: Sequen
     # JavaScript's + joins a string to the number before it.
     end = _js_number(_js_string(start - 1) + limit) if isinstance(limit, str) else start - 1 + _js_number(limit)
     selected = lines[_js_index(start - 1) : _js_index(end)]
-    return _clip("\n".join(f"{_js_string(start + i)}\t{line}" for i, line in enumerate(selected)))
+    return _clip(redact_for_model("\n".join(f"{_js_string(start + i)}\t{line}" for i, line in enumerate(selected))))
 
 
 MAX_GUIDANCE_BYTES = 32 * 1024
@@ -197,7 +200,7 @@ def read_guidance_file(root: str, name: str, commit: str | None = None) -> str |
     return text
 
 
-def read_guidance(root: str, *, base: str | None = None, committed: bool = False) -> dict:
+def read_guidance(root: str, *, base: str | None = None, committed: bool = False, exclude: Sequence[str] = ()) -> dict:
     """Read the maintainers' rules and learnings from the working tree, or with `committed` from the tip of `base`.
 
     They steer the review, so a pull request must not supply them: not from its head, not from the
@@ -209,8 +212,13 @@ def read_guidance(root: str, *, base: str | None = None, committed: bool = False
     guidance = {}
     skipped = []
     directory = guidance_dir(root, commit)
+    # Include base-only paths even if the pull request removed a guidance file.
+    command = ("ls-files", "--cached", f"--with-tree={commit}") if commit else ("ls-files", "--cached", "--others", "--exclude-standard")
+    excluded = _excluded_files(root, exclude, command)
     for kind in GUIDANCE_KINDS:
         name = f"{directory}/{kind}.md"
+        if name in excluded:
+            continue
         try:
             text = read_guidance_file(root, name, commit)
             if text and text.strip(JS_SPACE):
@@ -228,6 +236,10 @@ def _pathspec(p: Any) -> str:
     # such as GIT~1 then get past the ignore rules. An icase pathspec makes it walk
     # down from the root instead.
     return f":(icase){_relative_only(p)}"
+
+
+# A grep hit can be a single base64 line without the PEM header or footer.
+KEY_FRAGMENT = re.compile(r"[ \t]*[A-Za-z0-9+/]{40,128}={0,2}[ \t\r]*")
 
 
 def _git_entries(root: str, separator: str, args: list[str]) -> str:
@@ -250,7 +262,11 @@ def _git_entries(root: str, separator: str, args: list[str]) -> str:
         if name not in seen:
             seen[name] = in_place(real_root, name)
         if seen[name]:
-            out.append(entry.replace("\0", ":") + "\n")
+            if separator == "\n":
+                prefix, _, content = entry.rpartition("\0")
+                if KEY_FRAGMENT.fullmatch(content):
+                    entry = prefix + "\0[potential key material redacted]"
+            out.append(redact_for_model(entry.replace("\0", ":")) + "\n")
             size += _size(out[-1])
         if size > MAX_OUTPUT:
             break

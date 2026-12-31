@@ -319,7 +319,7 @@ class ServerTest(UiTestCase):
 
         before = files()
         id = repo["id"]
-        targets = ["state", "profile", "repos", "runs", f"runs/{id}/{run['id']}", "findings", "hotlist", "overview", f"repos/{id}/file?path=a.js", f"repos/{id}/guidance", f"repos/{id}/metrics", "report", "reports/fixed", "reports/quality", "github", f"repos/{id}/config", f"repos/{id}/full-preview", f"repos/{id}/scans", f"repos/{id}/branches", f"repos/{id}/scan-plan", "pulls", "assessments", "discoveries", "discoveries/domains", f"discoveries/{found['id']}", f"repos/{id}/activity", f"repos/{id}/delivery", f"repos/{id}/review-metrics"]
+        targets = ["state", "profile", "advisories", "advisories/update", "repos", "runs", f"runs/{id}/{run['id']}", "findings", "hotlist", "overview", f"repos/{id}/file?path=a.js", f"repos/{id}/guidance", f"repos/{id}/metrics", "report", "reports/fixed", "reports/quality", "github", f"repos/{id}/config", f"repos/{id}/full-preview", f"repos/{id}/scans", f"repos/{id}/branches", f"repos/{id}/scan-plan", "pulls", "assessments", "discoveries", "discoveries/domains", f"discoveries/{found['id']}", f"repos/{id}/activity", f"repos/{id}/delivery", f"repos/{id}/review-metrics"]
         # Those about scans are in test_ui_scans.py, and those about coverage and gates in test_ui_coverage.py.
         # Those about audits, web sites and infrastructure are in test_ui_security.py, and the download of an assessment in test_ui_assessments.py.
         of_scans = sum(method == "GET" and bool(re.search("/scans/|/api/[sc]bom/|/coverage|/gates|/audits|/web-checks|/web-targets|/api/cloud/|/assessments/", pattern)) for method, pattern, _ in ui_server.ROUTES)

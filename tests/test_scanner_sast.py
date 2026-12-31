@@ -26,7 +26,7 @@ TOKEN = "ghp" + "_" + "a1B2" * 9
 
 def python(source):
     """The line, rule and severity of each finding in a Python file."""
-    reason, hits = sast.check_python(source)
+    reason, hits, _ = sast.check_python(source)
     assert reason is None, reason
     return rated(sast.build_findings("a.py", sast.NEWLINE.split(source), hits, sast.PYTHON_RULES))
 
@@ -158,7 +158,8 @@ class RulesTest(unittest.TestCase):
                     self.assertEqual(scan(source), [])
 
     def test_python(self):
-        self.check("OC-PY", PYTHON, python, sast.PYTHON_RULES)
+        # The others are only for data from outside: see test_scanner_taint.py.
+        self.check("OC-PY", PYTHON, python, [rule for rule in sast.PYTHON_RULES if rule < "OC-PY-022"])
 
     def test_javascript(self):
         self.check("OC-JS", JAVASCRIPT, js, sast.JS_RULES)
@@ -203,8 +204,15 @@ class ScanTest(unittest.TestCase):
     def test_a_finding(self):
         result = self.scan({"src/a.py": "import os\n\n  \nif a:\n    os.system(b)  # c\n"})
         rule = sast.PYTHON_RULES["OC-PY-005"]
-        finding = {"file": "src/a.py", "line": 5, "severity": "critical", "category": "security", "title": rule.title, "body": rule.body, "rule": "OC-PY-005", "cwe": "CWE-78", "snippet": "os.system(b)  # c"}
+        finding = {"file": "src/a.py", "line": 5, "severity": "critical", "category": "security", "title": rule.title, "body": rule.body, "rule": "OC-PY-005", "cwe": "CWE-78", "snippet": "os.system(b)  # c", "confidence": "medium"}
         self.assertEqual(result, {"findings": [finding], "skipped": [], "errors": []})
+
+    def test_the_confidence_says_what_is_known_about_the_origin(self):
+        source = "import os, requests, bottle\n\ndef f():\n    a = 'ls'\n    b = a\n    os.system(b)\n    os.system(bottle.request.query)\n    os.system(c)\n    requests.get(a, verify=False)\n"
+        result = self.scan({"a.py": source, "a.js": "eval(a)\n"})
+        self.assertEqual([(f["file"], f["line"], f["severity"], f["confidence"], "trace" in f) for f in result["findings"]], [("a.js", 1, "critical", "medium", False), ("a.py", 6, "minor", "low", False), ("a.py", 7, "critical", "high", True), ("a.py", 8, "critical", "medium", False), ("a.py", 9, "major", "medium", False)])
+        self.assertEqual([f["body"].endswith(sast.PROVEN) for f in result["findings"]], [False, True, False, False, False])
+        self.assertEqual(result["findings"][2]["trace"], [{"file": "a.py", "line": 7, "what": "request data from `request.query`"}, {"file": "a.py", "line": 7, "what": "reaches `os.system()`"}])
 
     def test_findings_are_in_order_and_repeatable(self):
         files = {"b.py": "eval(a); import tempfile; tempfile.mktemp()\neval(a)\n", "a.js": "eval(a)\n", "c.ts": "eval(a)\n"}
@@ -227,6 +235,9 @@ class ScanTest(unittest.TestCase):
     def test_the_ignore_marker(self):
         result = self.scan({"a.py": "eval(a)  # openaunt:ignore\neval(a)\n", "a.js": "eval(a) // openaunt:ignore\neval(a)\n"})
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.js", 2), ("a.py", 2)])
+        self.assertEqual(result["skipped"], [{"path": "a.js", "reason": "1 finding(s) suppressed by an ignore comment"}, {"path": "a.py", "reason": "1 finding(s) suppressed by an ignore comment"}])
+        # One for each line and rule, as findings are.
+        self.assertEqual(self.scan({"a.py": "eval(a); eval(b); exec(c)  # openaunt:ignore\neval(a)  # openaunt:ignore\nx = 1  # openaunt:ignore\n"})["skipped"], [{"path": "a.py", "reason": "2 finding(s) suppressed by an ignore comment"}])
 
     def test_snippets_have_no_secrets(self):
         source = f"eval(a, '{TOKEN}')\nSECRET_KEY = 'k3y-9f8a7b'; eval(b)\nx = 1; self.password, y = z = 'hunter2'\n"
@@ -312,7 +323,7 @@ def scan_random_input():
             at = chance.randrange(len(whole))
             source = whole[at : at + chance.randrange(2000)]
         sast._scan_js(chance.choice(["a.js", "a.ts", "a.tsx"]), source)
-        reason, hits = sast.check_python(source)
+        reason, hits, _ = sast.check_python(source)
         sast.build_findings("a.py", sast.NEWLINE.split(source), hits, sast.PYTHON_RULES)
 
 
@@ -339,7 +350,7 @@ def scan_large_python():
     for name, source in sources.items():
         # This process has a hard stop, so the parser needs no process of its own.
         with time_limit(name):
-            reason, hits = sast.check_python(source[:MEGABYTE])
+            reason, hits, _ = sast.check_python(source[:MEGABYTE])
             sast.build_findings(name, sast.NEWLINE.split(source), hits, sast.PYTHON_RULES)
 
 
@@ -595,7 +606,7 @@ class LimitTest(unittest.TestCase):
 
 class SyntaxTest(unittest.TestCase):
     def test_the_modules_are_valid_in_python_3_11(self):
-        for name in ("openaunt/scanners/sast.py", "openaunt/scanners/iac.py", "tests/test_scanner_sast.py", "tests/test_scanner_iac.py"):
+        for name in ("openaunt/scanners/sast.py", "openaunt/scanners/taint.py", "openaunt/scanners/iac.py", "tests/test_scanner_sast.py", "tests/test_scanner_taint.py", "tests/test_sast_benchmark.py", "tests/test_scanner_iac.py"):
             with open(os.path.join(FOLDER, name), encoding="utf-8") as f:
                 source = f.read()
             ast.parse(source, feature_version=(3, 11))

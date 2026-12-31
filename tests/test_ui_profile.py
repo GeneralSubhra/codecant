@@ -64,10 +64,11 @@ class ChoiceTest(ProfileTestCase):
         profile = d.get("/profile")
         self.assertEqual((profile["saved"], profile["problem"], profile["test"]), (False, None, None))
         self.assertEqual(profile["choice"], {"provider": "anthropic", "model": "claude-sonnet-5-6", "effort": "medium", "baseUrl": "", "keyVariable": ""})
-        self.assertEqual([p["id"] for p in profile["providers"]], ["anthropic", "openai", "gemini", "openrouter", "azure", "litellm", "sarvam", "custom"])
+        self.assertEqual([p["id"] for p in profile["providers"]], ["anthropic", "openai", "gemini", "openrouter", "azure", "ollama", "litellm", "sarvam", "custom"])
         self.assertEqual({p["id"] for p in profile["providers"] if p["suggestions"]}, {"anthropic"})
         self.assertEqual({p["id"] for p in profile["providers"] if p["needsAddress"]}, {"azure", "litellm", "custom"})
-        self.assertEqual({p["id"] for p in profile["providers"] if not p["listsModels"]}, {"azure", "sarvam"})
+        self.assertEqual({p["id"]: p["address"] for p in profile["providers"] if p["ownAddress"]}, {"ollama": "http://127.0.0.1:11434/v1"})
+        self.assertEqual({p["id"] for p in profile["providers"] if not p["listsModels"]}, {"azure"})
         state = d.get("/state")
         self.assertEqual(state["ai"], {"provider": "anthropic", "label": "Claude (Anthropic)", "host": "api.anthropic.com", "model": "claude-sonnet-5-6", "effort": "medium", "tools": "unknown"})
         self.assertFalse(state["hasApiKey"])
@@ -103,6 +104,11 @@ class ChoiceTest(ProfileTestCase):
             self.assertEqual(d.api("DELETE", "/profile/key", {"provider": "openai"}), (200, {"provider": "openai", "keyInSession": False}))
             self.assertEqual(key(), "from-the-environment")
         self.assertIsNone(key())
+
+    def test_the_address_of_ollama_is_optional(self):
+        d = self.dashboard()
+        for address, host in (("", "127.0.0.1:11434"), ("http://127.0.0.1:9999/v1", "127.0.0.1:9999")):
+            self.assertEqual(self.save(d, provider="ollama", model="m", baseUrl=address)["place"], f"Ollama at {host}")
 
     def test_what_is_refused(self):
         d = self.dashboard()

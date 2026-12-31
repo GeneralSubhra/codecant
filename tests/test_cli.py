@@ -136,6 +136,27 @@ def posts(result):
 
 
 class CliTest(CliTestCase):
+    def test_exclusions_protect_review_context_and_guidance(self):
+        root = temp_repo(self, {"a.js": "one\n", "private/a.js": "PRIVATE_CONTEXT", RULES: "PRIVATE_RULES"})
+        write(root, {"a.js": "two\n"})
+        run = self.run_cli(root, ["--exclude", "private/**", "--exclude", RULES], show_requests=True, read_path="private/a.js")
+        self.assertEqual(run.exit, 0, run.stderr)
+        sent = json.dumps(run.calls)
+        self.assertIn("the file is excluded", sent)
+        self.assertNotIn("PRIVATE_CONTEXT", sent)
+        self.assertNotIn("PRIVATE_RULES", sent)
+
+    def test_anthropic_requests_redact_diff_guidance_and_tool_results(self):
+        root = temp_repo(self, {"a.js": "one\n", "other.js": "unchanged " + SECRET, RULES: "guidance " + SECRET})
+        write(root, {"a.js": "changed " + SECRET + "\n"})
+        run = self.run_cli(root, ["--json"], show_requests=True, read_path="other.js")
+        self.assertEqual(run.exit, 1, run.stderr)
+        requests = json.dumps(run.calls)
+        for marker in ("guidance", "changed", "unchanged"):
+            self.assertIn(marker, requests)
+        self.assertNotIn(SECRET, requests)
+        self.assertIn("fingerprint", run.stdout)
+
     def test_help_does_not_load_the_sdk(self):
         root = temp_repo(self, {"a.js": "one\n"})
         result = self.run_cli(root, ["--help"])

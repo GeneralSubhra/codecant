@@ -222,6 +222,14 @@ class ToolsTest(unittest.TestCase):
 
 
 class ReadGuidanceTest(unittest.TestCase):
+    def test_excluded_guidance_in_base_only_is_not_sent(self):
+        root = temp_repo(self, {RULES: "base only", LEARNINGS: "allowed"})
+        git(root, "branch", "base")
+        git(root, "rm", RULES)
+        git(root, "commit", "-m", "remove rules")
+        result = read_guidance(root, base="base", committed=True, exclude=[RULES])
+        self.assertEqual(result["guidance"], {"learnings": "allowed"})
+
     def test_reads_both_files_and_says_nothing_about_missing_ones(self):
         root = temp_repo(self, {"a.js": "one\n"})
         self.assertEqual(read_guidance(root), {"guidance": {}, "skipped": []})

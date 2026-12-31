@@ -74,6 +74,7 @@ RULES = {
     "OC-IAC-GHA-002": Rule("major", "CWE-78", "Text from outside put into a script", "This expression is replaced in the script before the shell reads it, and its text is written by whoever opens the issue or pull request. A title with shell syntax in it runs as a command. Put it in an environment variable and use that, in quotes, in the script."),
     "OC-IAC-GHA-003": Rule("major", "CWE-250", "Workflow with more rights than it needs", "The token of this workflow has write access to everything, or its rights are not set although it runs on pull_request_target. A flaw in one step can then change the repository. Add a permissions block that lists only what is needed."),
     "OC-IAC-GHA-004": Rule("minor", "CWE-829", "Action that can change", "This workflow refers to actions by a tag or branch, which their owners can move to other code. That code then runs with the token and secrets of this workflow. Refer to a full commit hash and keep the version in a comment."),
+    "OC-IAC-GHA-005": Rule("major", "CWE-94", "Untrusted text inserted into GitHub Actions JavaScript", "GitHub substitutes event text before github-script runs. A contributor could change the JavaScript that runs with the workflow token. Read the value from context.payload or pass it through env and read process.env instead."),
 }
 
 
@@ -435,6 +436,7 @@ def _pod(pod: _Node) -> Iterator[Hit]:
 
 PULL_REQUEST_CODE = re.compile(r"github\.event\.pull_request\.head\.(?:ref|sha)|github\.head_ref|refs/pull/")
 EXPRESSION = re.compile(r"\$\{\{([^{}]{0,500})\}\}")
+INDEX_KEY = re.compile(r"\[\s*'([a-z_][a-z0-9_]*)'\s*\]")
 OUTSIDE_TEXT = re.compile(
     r"github\.event\.(?:issue|pull_request|discussion)\.(?:title|body)\b|github\.event\.(?:comment|review|review_comment)\.body\b|github\.event\.pull_request\.head\.(?:ref|label)\b"
     r"|github\.event\.(?:head_commit|commits\S{0,20})\.(?:message|author\.(?:name|email))\b|github\.event\.workflow_run\.head_branch\b|github\.head_ref\b"
@@ -452,6 +454,17 @@ def _listed(uses: list[_Node]) -> str:
     return f" Used here: {', '.join(names)}{more}."
 
 
+def _context_path(expression: str) -> str:
+    """Recognise literal index access as well as property access."""
+    return INDEX_KEY.sub(r".\1", expression.lower())
+
+
+def _script_hits(node: _Node, rule: str) -> Iterator[Hit]:
+    for line, script in _counted([(node.line, node.value), *node.text]):
+        if any(OUTSIDE_TEXT.search(_context_path(expression)) for expression in _counted(EXPRESSION.findall(script))):
+            yield Hit(line, rule)
+
+
 def _workflow(text: str) -> Iterator[Hit]:
     lines = text.split("\n")
     for document in _yaml(lines):
@@ -465,19 +478,27 @@ def _workflow(text: str) -> Iterator[Hit]:
                 if node.value == "write-all":
                     yield Hit(node.line, "OC-IAC-GHA-003")
             elif node.key == "run":
-                for line, script in _counted([(node.line, node.value), *node.text]):
-                    if any(OUTSIDE_TEXT.search(expression) for expression in _counted(EXPRESSION.findall(script))):
-                        yield Hit(line, "OC-IAC-GHA-002")
+                yield from _script_hits(node, "OC-IAC-GHA-002")
             elif node.key == "uses":
                 owner, _, version = node.value.partition("@")
                 is_mutable = version and not owner.startswith(("actions/", "github/", ".", "docker:")) and not COMMIT.fullmatch(version[:MAX_VALUE])
-                if is_mutable and not IGNORED.search(lines[node.line - 1]):
+                if is_mutable and IGNORED.search(lines[node.line - 1]):
+                    # Only counted: build_findings() leaves it out.
+                    yield Hit(node.line, "OC-IAC-GHA-004")
+                elif is_mutable:
                     mutable.append(node)
-            elif targets and node.value_of("uses").startswith("actions/checkout@"):
-                options = node.get("with")
-                ref = options.get("ref") if options else None
-                if ref and PULL_REQUEST_CODE.search(ref.value[:MAX_VALUE]):
-                    yield Hit(ref.line, "OC-IAC-GHA-001")
+            elif node.key == ITEM or targets:
+                action = node.value_of("uses").partition("@")[0].lower()
+                if action == "actions/github-script":
+                    options = node.get("with")
+                    script = options.get("script") if options else None
+                    if script:
+                        yield from _script_hits(script, "OC-IAC-GHA-005")
+                elif targets and action == "actions/checkout":
+                    options = node.get("with")
+                    ref = options.get("ref") if options else None
+                    if ref and PULL_REQUEST_CODE.search(_context_path(ref.value[:MAX_VALUE])):
+                        yield Hit(ref.line, "OC-IAC-GHA-001")
         if targets and not has_permissions:
             yield Hit(targets[0].line, "OC-IAC-GHA-003")
         if mutable:

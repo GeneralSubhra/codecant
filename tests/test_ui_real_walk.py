@@ -361,7 +361,7 @@ class ReviewTest(ScanTestCase):
         first = d.run(repo, FULL)
 
         def rows():
-            return {i["kind"]: (i["source"]["runId"], i["source"].get("older", False)) for i in d.get("/hotlist")["items"]}
+            return {i["kind"]: (i["source"]["runId"], i["source"].get("older", False)) for i in d.get("/hotlist")["items"] if i["kind"] in ("ai", "sca")}
 
         self.assertEqual(rows(), {"ai": (first["id"], False), "sca": (first["id"], False)})
         second = d.run(repo, OFF)
@@ -443,7 +443,13 @@ class ReviewTest(ScanTestCase):
         second = d.run(repo, OFF)
         self.assertFalse([f for f in second["findings"] if f["file"] == "app.py" and f["kind"] in ("sast", "antipattern")])
         fixed = {f["kind"] for f in d.get("/reports/fixed")["fixed"]["findings"]}
-        self.assertEqual(("sast" in fixed, "antipattern" in fixed), (True, False))
+        self.assertFalse({"sast", "antipattern"} & fixed)
+        # The other finding of the file is gone and counts, although the comment is still there.
+        write(repo["path"], {"app.py": "result = eval(input())  # openaunt:ignore\nother = exec(input())\n"})
+        d.run(repo, OFF)
+        write(repo["path"], {"app.py": "result = eval(input())  # openaunt:ignore\nother = 1\n"})
+        d.run(repo, OFF)
+        self.assertIn("sast", {f["kind"] for f in d.get("/reports/fixed")["fixed"]["findings"]})
         # One id that is known and is not the rule of the line, and one that is not known.
         for named in ("OC-AP-PY-001", "OC-AP-PY-999"):
             write(repo["path"], {"app.py": f"{code.rstrip()}  # openaunt: ignore {named}\n"})
@@ -451,7 +457,7 @@ class ReviewTest(ScanTestCase):
             self.assertTrue([f for f in run["findings"] if f["file"] == "app.py" and f["kind"] == "antipattern"], named)
         self.assertIn("OC-AP-PY-999", str(run["skippedByKind"]["antipattern"]))
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for name, text in {"openaunt/ui/public/app.js": "So does one that an ignore comment in the code now leaves out", "README.md": "an unknown id silences nothing and is listed among the skipped items"}.items():
+        for name, text in {"openaunt/ui/public/app.js": "One that an ignore comment in the code now leaves out stays open", "README.md": "an unknown id silences nothing and is listed among the skipped items"}.items():
             with open(os.path.join(root, name), encoding="utf-8") as f:
                 self.assertIn(text, f.read())
 

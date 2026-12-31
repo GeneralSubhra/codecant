@@ -8,7 +8,7 @@ Connection.open() gives a client with
     models()                                                                       the ids that the provider lists
 
 The first two return an Answer. `tools` are those of make_tools(). AnthropicLlm uses the SDK, and ChatLlm in chat.py the
-chat-completions format of OpenAI, which the other providers accept too. ChatLlm raises the errors below. Those of the SDK
+chat-completions format of OpenAI, which the other providers accept too. OllamaLlm there uses Ollama's own. ChatLlm raises the errors below. Those of the SDK
 stay as they are, because the features know them; explain() turns one into these.
 
 Nothing here reads a file, so no repository can choose the provider, the model or the address.
@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from . import legacy
-from .secretscan import redact_secrets
+from .secretscan import model_messages, redact_for_model, redact_secrets
 
 DEFAULT_MODEL = "claude-sonnet-5-6"
 DEFAULT_EFFORT = "medium"
@@ -104,13 +104,18 @@ PROVIDERS = {
             lists_models=False, no_list="Azure does not list deployments at this address, so type the name of yours.", model_label="Deployment name",
             note="The newest models of OpenAI may need an API that OpenAunt does not speak yet: they refuse tools here. Claude models on Azure do not work here either.",
         ),
+        # From the documentation and the source of Ollama 0.40.26. The address is that of its OpenAI-compatible API, of which only the list of models is used: see OllamaLlm.
+        Provider(
+            "ollama", "Ollama", "http://127.0.0.1:11434/v1", variable="OLLAMA_API_KEY", needs_key=False,
+            note="The model has to be downloaded and has to support tools. The default context window of Ollama is often too small for a review: set OLLAMA_CONTEXT_LENGTH to 64000 or more and restart Ollama. "
+            "A request that does not fit is refused, not cut. A model whose name ends in \"cloud\" does not run on this computer: Ollama sends the code to ollama.com.",
+        ),
         # Section 6: header, variable, list. The token limit is assumed.
         Provider("litellm", "LiteLLM proxy", example="http://127.0.0.1:4000/v1", variable="LITELLM_API_KEY", needs_key=False, note="The proxy decides where your code goes next."),
-        # Section 7, a condensed reading: address, both headers, token limit. It has no name for the variable, no list of models and no errors.
+        # From the documentation of /v2: address, both headers, token limit, tools, list. /v1 is the legacy path, with fewer models.
         Provider(
-            "sarvam", "Sarvam", "https://api.sarvam.ai/v1", headers=(("Authorization", "Bearer {}"), ("api-subscription-key", "{}")),
-            lists_models=False, no_list="How Sarvam lists its models was not found in its documentation, so type the id.",
-            note="These settings come from an incomplete reading of the documentation of Sarvam and are unverified.",
+            "sarvam", "Sarvam", "https://api.sarvam.ai/v2", variable="SARVAM_API_KEY", headers=(("Authorization", "Bearer {}"), ("api-subscription-key", "{}")),
+            note="These settings follow the documentation of Sarvam for /v2. Only models that Sarvam marks as supporting tools can do the review.",
         ),
         # All of it is assumed.
         Provider("custom", "Another OpenAI-compatible endpoint", example="https://llm.example.com/v1", needs_key=False),
@@ -169,6 +174,10 @@ class Refused(LlmError):
     """Any other refusal."""
 
 
+class ContextFull(LlmError):
+    """The prompt, or the prompt with the answer, is longer than the context window of a model of Ollama."""
+
+
 class Malformed(LlmError, ValueError):
     """An answer that is not in its format, or not what the schema asks for."""
 
@@ -190,6 +199,8 @@ class Answer(NamedTuple):
     request_id: str | None = None
     # The message as it arrived, to send back.
     raw: Any = None
+    # The model had ended with something else than the result, and was asked again.
+    second_try: bool = False
 
 
 class Counting(NamedTuple):
@@ -313,7 +324,9 @@ class Connection:
     @property
     def place(self) -> str:
         """For notices about what is sent."""
-        return f"{self.provider.label} at {self.host}"
+        # Ollama passes these on by itself.
+        cloud = " (a cloud model, which runs at ollama.com)" if self.provider.id == "ollama" and re.search("[:-]cloud$", self.model) else ""
+        return f"{self.provider.label} at {self.host}{cloud}"
 
     @property
     def how_to_sign_in(self) -> str:
@@ -330,9 +343,9 @@ class Connection:
     def open(self, on_request: Callable[[], None] | None = None, transport: Any = None) -> Any:
         """A client, which can be used in a with statement. `on_request` is called for each request to a model. In tests `transport`, one of httpx, replaces the network for Claude."""
         if self.provider.id != "anthropic":
-            from .chat import ChatLlm
+            from .chat import ChatLlm, OllamaLlm
 
-            return ChatLlm(self, on_request)
+            return (OllamaLlm if self.provider.id == "ollama" else ChatLlm)(self, on_request)
         import anthropic
 
         def count(request: Any) -> None:
@@ -356,7 +369,8 @@ def connect(
     if effort:
         _one_of("the effort", effort, chosen.efforts)
     if variable:
-        if chosen.variable != OWN_VARIABLE:
+        # A choice for Sarvam that was saved earlier can name one.
+        if chosen.variable != OWN_VARIABLE and provider != "sarvam":
             raise ValueError(f"the variable of the key for {chosen.label} is always {chosen.variable}")
         if not isinstance(variable, str) or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", variable):
             raise ValueError("the name of an environment variable has only letters, digits and _")
@@ -366,6 +380,9 @@ def connect(
         address = check_address(address)
     # For Claude the SDK reads the environment itself.
     found = None if provider == "anthropic" else (legacy.variable(variable, env) or "").strip()
+    # What users of Sarvam were told to set before it had a variable of its own.
+    if provider == "sarvam" and not found:
+        found = (legacy.variable(OWN_VARIABLE, env) or "").strip()
     try:
         key = check_key(key or found) if key or found else None
     except ValueError:
@@ -374,6 +391,13 @@ def connect(
 
 
 # Errors
+
+
+def context_full(connection: Connection, what: str) -> ContextFull:
+    return ContextFull(
+        f"{what} longer than the context window that Ollama gives the model {connection.model}, so there is no result for this part. Nothing was cut off without saying so. "
+        "Set OLLAMA_CONTEXT_LENGTH to a larger number, such as 64000, and restart Ollama. That needs more memory"
+    )
 
 
 def failure(connection: Connection, status: int, error: Any, headers: Mapping[str, str]) -> LlmError:
@@ -387,6 +411,9 @@ def failure(connection: Connection, status: int, error: Any, headers: Mapping[st
         return re.search(pattern, words, re.I) is not None
 
     reason = f": {said}" if said else ""
+    # Before the status: it differs between the versions of Ollama.
+    if connection.provider.id == "ollama" and has(r"context (length|size|window)"):
+        return context_full(connection, "The request is")
     if status == 401 or (status in (400, 403) and has(r"api[ _-]?key") and has("invalid|not valid|incorrect|expired|missing")):
         return BadCredentials(f"Not signed in to {where}: the key was rejected. To sign in, {connection.how_to_sign_in}.")
     if status == 429:
@@ -455,10 +482,10 @@ def _sdk_tool(tool: dict) -> Any:
 
     def call(**args: Any) -> str:
         try:
-            return tool["run"](args)
+            return redact_for_model(tool["run"](args))
         except Exception as err:
             # The SDK prints a traceback for any other exception, and sends the model its repr().
-            raise ToolError(f"Error: {err}") from None
+            raise ToolError(redact_for_model(f"Error: {err}")) from None
 
     return beta_tool(call, name=tool["name"], description=tool["description"], input_schema=tool["input_schema"])
 
@@ -565,8 +592,8 @@ class AnthropicLlm:
             "max_tokens": max_tokens,
             # The SDK's own default. When it is left out, the SDK refuses max_tokens over 8192 for some older models.
             "timeout": anthropic.DEFAULT_TIMEOUT,
-            "system": system,
-            "messages": messages,
+            "system": redact_for_model(system),
+            "messages": model_messages(messages),
             "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}},
             **fallback,
         }
@@ -646,8 +673,8 @@ def probe(connection: Connection) -> dict:
             found.update(reached=True, inputTokens=answer.input_tokens, outputTokens=answer.output_tokens)
             if answer.calls:
                 found["tools"] = "yes"
-            # It was accepted. Whether the model keeps to it, only an answer shows.
-            schema = "yes" if connection.format == FORMATS[0] else "no"
+            # It was accepted. Whether the model keeps to it, only an answer shows. Ollama did not get it: see OllamaLlm.
+            schema = "unknown" if connection.provider.id == "ollama" else "yes" if connection.format == FORMATS[0] else "no"
             if answer.stop == "end_turn":
                 try:
                     llm.parse(answer, PROBE_SCHEMA)

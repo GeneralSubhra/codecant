@@ -1,0 +1,79 @@
+# OpenAunt in GitLab CI: scans merge requests and the default branch, and shows the findings in the merge request.
+#
+# Copy this job into .gitlab-ci.yml, or keep the file in your project and include it with `include: local`. Then set OPENAUNT_REF.
+# Both are in the project, so a merge request can also change or remove the job: to enforce it, include it from another project with
+# `include: project`, or use a pipeline execution policy.
+# It needs a runner with Docker, and no key, token or variable with a secret: it posts nothing, so merge requests from forks are safe to scan.
+# Apart from the installation it sends nothing. To look up known vulnerabilities, which sends the names and versions of public packages
+# to OSV.dev, set OPENAUNT_OPTIONS to --lookup.
+openaunt:
+  stage: test
+  image: python:3.13
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    # The full commit id of the OpenAunt that you reviewed. Not a branch or a tag, which can change.
+    # Its `openaunt scan --help` has to list --baseline, --gitlab and --html. No tagged release has these yet, so take a commit of the main branch.
+    OPENAUNT_REF: ""
+    OPENAUNT_OPTIONS: ""
+    # In a merge request the findings that the target branch has as well do not count.
+    OPENAUNT_FAIL_ON: critical
+    # The whole history, for the commit that a merge request is compared with.
+    GIT_DEPTH: "0"
+  script:
+    - |
+      set -eu
+      case "$OPENAUNT_REF" in
+        "" | *[!0-9a-f]*) echo "Set OPENAUNT_REF to the full commit id of OpenAunt" >&2; exit 2 ;;
+      esac
+      if [ "${#OPENAUNT_REF}" -ne 40 ]; then echo "OPENAUNT_REF is not a full commit id" >&2; exit 2; fi
+      # Outside the project, whose files are not trusted: with -I, Python takes no code from it.
+      tool=$(mktemp -d)
+      git init --quiet "$tool/source"
+      git -C "$tool/source" fetch --quiet --depth 1 https://github.com/GeneralSubhra/openaunt.git "$OPENAUNT_REF"
+      git -C "$tool/source" checkout --quiet --detach FETCH_HEAD
+      python3 -I -m venv "$tool/venv"
+      "$tool/venv/bin/python" -I -m pip --isolated --no-input --disable-pip-version-check install --quiet --no-cache-dir \
+        --require-hashes --only-binary :all: --no-deps -r "$tool/source/action/requirements.lock"
+      scan() {
+        "$tool/venv/bin/python" -I -B -c 'import sys; sys.path.append(sys.argv.pop(1)); from openaunt.cli import main; sys.exit(main())' "$tool/source" scan "$@"
+      }
+      # The first one is only there in GitLab 19.7 and later, and the second one in merged results pipelines.
+      base="${CI_MERGE_REQUEST_PIPELINE_BASE_SHA:-${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}}}"
+      # The baseline is a scan of the target branch, made here. Never take it from the merge request, as a file in the project or an artifact
+      # of its pipeline: it could then bring one that lists its own findings, and they would pass as existing.
+      # OPENAUNT_OPTIONS is several words, and never a pattern for the names of files.
+      set -f
+      set -- $OPENAUNT_OPTIONS
+      if [ -n "$base" ]; then
+        echo "Scanning the target branch, to tell which findings are new"
+        code=2
+        if git -c core.hooksPath=/dev/null worktree add --quiet --detach "$tool/base" "$base"; then
+          code=0
+          scan "$tool/base" "$@" --json > "$tool/baseline.json" || code=$?
+        fi
+        # 1 says that it has findings.
+        if [ "$code" -le 1 ]; then
+          set -- "$@" --baseline "$tool/baseline.json"
+        else
+          echo "The scan of the target branch $base failed, for the reason above. There is no baseline, so all findings count, also those that are not new." >&2
+        fi
+      fi
+      # What the project itself has in this place must not pass for the result of this job.
+      rm -rf -- openaunt-reports
+      scan . "$@" --fail-on "$OPENAUNT_FAIL_ON" --gitlab openaunt-reports --html openaunt-reports/report.html
+  artifacts:
+    when: always
+    # They name weak places of the project.
+    access: developer
+    expire_in: 1 week
+    paths:
+      - openaunt-reports/
+    reports:
+      codequality: openaunt-reports/gl-code-quality-report.json
+      # On every tier these two can be downloaded. Merge requests and the vulnerability report show them with GitLab Ultimate.
+      sast: openaunt-reports/gl-sast-report.json
+      # Only with a lookup.
+      dependency_scanning: openaunt-reports/gl-dependency-scanning-report.json

@@ -138,14 +138,15 @@ def to_json(value: Any, indent: int | None = None) -> str:
     return LONE_SURROGATE.sub(lambda match: f"\\u{ord(match[0]):x}", text)
 
 
-def anthropic_stage(*, model: str, effort: str, root: str, tracked_only: bool = False, guidance: dict | None = None, client: Any = None) -> Stage:
+def anthropic_stage(*, model: str, effort: str, root: str, tracked_only: bool = False, guidance: dict | None = None, client: Any = None, exclude: Sequence[str] = (), task: str = SYSTEM) -> Stage:
     """One model stage: a tool loop over the repository that ends in JSON matching the stage's schema.
 
     `client` is as for as_llm(): without one, Claude. One of llm.Connection.open() can be for another provider.
+    `task` is the system prompt, without the guidance.
     """
     llm = as_llm(client)
-    system = SYSTEM + _guidance_prompt(guidance or {})
-    tools = make_tools(root, tracked_only=tracked_only)
+    system = task + _guidance_prompt(guidance or {})
+    tools = make_tools(root, tracked_only=tracked_only, exclude=exclude)
 
     def stage(prompt: str, schema: dict) -> dict:
         answer = llm.converse(
@@ -166,7 +167,8 @@ def anthropic_stage(*, model: str, effort: str, root: str, tracked_only: bool = 
             raise RuntimeError("the model ran out of output tokens, try a lower --effort")
         if answer.stop != "end_turn":
             raise RuntimeError(f"model stopped early ({answer.stop})")
-        return llm.parse(answer, schema)
+        result = llm.parse(answer, schema)
+        return {**result, "secondTry": True} if answer.second_try else result
 
     return stage
 
@@ -209,7 +211,7 @@ def _secrets_on(file: str, line: int, text: str, describe_secret: Callable[[str]
         {
             "file": file,
             "line": line,
-            "severity": "critical",
+            "severity": "major" if secret["rule"] == "high-entropy" else "critical",
             "category": "security",
             "title": secret["name"],
             "body": f"{describe_secret(secret['redacted'])}\nIf this is a false match, put openaunt:allow-secret on the line, or exclude the file with --exclude.",
@@ -326,6 +328,12 @@ def review(files: list[dict], stage: Stage, on_progress: Callable[[str], None] =
         known_secret = security and (finding["file"], finding["line"]) in secret_lines
         return finding["file"] in names and (security or not security_only) and not known_secret
 
+    def ask(part: str, prompt: str, schema: dict, more: str = "") -> dict:
+        answer = stage(prompt + note + more, schema)
+        if answer.get("secondTry"):
+            on_progress(f"{part}: the model did not finish its answer in the first try; the result may be incomplete")
+        return answer
+
     # The planner exists to catch cross-file problems. With one batch the
     # generator already sees every file, so the extra call buys nothing.
     # ponytail: this sends the whole diff in one prompt, so a change near the file
@@ -337,7 +345,7 @@ def review(files: list[dict], stage: Stage, on_progress: Callable[[str], None] =
     elif len(batches) > 1:
         on_progress(f"Planning across {len(files)} files")
         try:
-            hypotheses = stage(_plan_prompt("".join(f["diff"] for f in files)) + note, PLAN)["hypotheses"]
+            hypotheses = ask("Planning", _plan_prompt("".join(f["diff"] for f in files)), PLAN)["hypotheses"]
         except Exception as err:
             errors.append(_error_line("planning failed, continuing without it", err))
 
@@ -348,7 +356,7 @@ def review(files: list[dict], stage: Stage, on_progress: Callable[[str], None] =
         diff = "".join(f["diff"] for f in batch)
         try:
             on_progress(f"Reviewing {listed}")
-            found = stage(_generate_prompt(diff, hypotheses) + note + (SECURITY_ONLY if security_only else ""), FINDINGS)["findings"]
+            found = ask(listed, _generate_prompt(diff, hypotheses), FINDINGS, SECURITY_ONLY if security_only else "")["findings"]
             findings = [f for f in found if wanted(f, names)]
             if any(f["severity"] not in SEVERITIES or f["category"] not in CATEGORIES for f in findings):
                 raise ValueError("the model gave a finding an unknown severity or category")
@@ -358,7 +366,7 @@ def review(files: list[dict], stage: Stage, on_progress: Callable[[str], None] =
             return [], []
         try:
             on_progress(f"Verifying {len(findings)} finding(s) in {listed}")
-            kept = {v["index"] for v in stage(_verify_prompt(diff, findings) + note, VERDICTS)["verdicts"] if v["keep"]}
+            kept = {v["index"] for v in ask(listed, _verify_prompt(diff, findings), VERDICTS)["verdicts"] if v["keep"]}
             return [f for i, f in enumerate(findings) if i in kept], []
         except Exception as err:
             return findings, [_error_line(f"verification failed for {listed}, findings there are unverified", err)]
@@ -419,6 +427,7 @@ def review_changes(
     *,
     base: str | None = None,
     committed: bool = False,
+    exclude: Sequence[str] = (),
     security_only: bool = False,
     model: str,
     effort: str,
@@ -430,7 +439,7 @@ def review_changes(
     Adds to its `skipped` the guidance files it could not use. Tests pass a fake `make_stage`.
     """
     root, files = changes["root"], changes["files"]
-    guidance = read_guidance(root, base=base, committed=committed)
+    guidance = read_guidance(root, base=base, committed=committed, exclude=exclude)
     changes["skipped"] += guidance["skipped"]
     if security_only:
         on_progress(SECURITY_ONLY_NOTICE)
@@ -438,7 +447,7 @@ def review_changes(
         return {"findings": [], "errors": []}
     try:
         # Findings are posted publicly, so the model must not see files an earlier step left in the workspace.
-        stage = make_stage(model=model, effort=effort, root=root, tracked_only=committed, guidance=guidance["guidance"])
+        stage = make_stage(model=model, effort=effort, root=root, tracked_only=committed, guidance=guidance["guidance"], **({"exclude": exclude} if exclude else {}))
         return review(files, stage, on_progress, security_only=security_only, totals=changes.get("totals"))
     except Exception as err:
         # Not signed in. Secrets were found without the model, so still report them.

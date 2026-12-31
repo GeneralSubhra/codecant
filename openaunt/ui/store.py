@@ -152,7 +152,7 @@ def _is_upload(value: Any) -> bool:
 
 
 def _is_result(value: Any) -> bool:
-    return isinstance(value, dict) and value.get("status") in ("passed", "failed") and isinstance(value.get("at"), str) and isinstance(value.get("gates"), list)
+    return isinstance(value, dict) and value.get("status") in ("passed", "failed", "not_judged") and isinstance(value.get("at"), str) and isinstance(value.get("gates"), list)
 
 
 def _is_web_check(value: Any) -> bool:

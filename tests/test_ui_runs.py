@@ -490,7 +490,7 @@ class FindingsTest(UiTestCase):
 
 
 class SettingsTest(UiTestCase):
-    FIRST = {"securityOnly": False, "exclude": [], "model": "", "effort": "", "scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False, "coverageTarget": 80}
+    FIRST = {"securityOnly": False, "exclude": [], "model": "", "effort": "", "scanAiReview": True, "scanOsvLookup": True, "scanLocalAdvisories": False, "scanResolveUnpinned": False, "coverageTarget": 80}
 
     def test_review_settings_have_defaults_are_checked_like_run_options_and_are_replaced_as_a_whole(self):
         d = self.dashboard()
@@ -498,7 +498,7 @@ class SettingsTest(UiTestCase):
         repo = d.add(root)
         url = f"/repos/{repo['id']}/config"
         self.assertEqual(d.get(url), self.FIRST)
-        full = {"securityOnly": True, "exclude": ["gen/**"], "model": "other-model", "effort": "low", "scanAiReview": False, "scanOsvLookup": False, "scanResolveUnpinned": True, "coverageTarget": 62.5}
+        full = {"securityOnly": True, "exclude": ["gen/**"], "model": "other-model", "effort": "low", "scanAiReview": False, "scanOsvLookup": False, "scanLocalAdvisories": True, "scanResolveUnpinned": True, "coverageTarget": 62.5}
         self.assertEqual(d.api("PUT", url, full), (200, full))
         self.assertEqual(d.get(url), full)
         # Kept with the registry, not sent with the list, and not in the repository.
@@ -510,7 +510,7 @@ class SettingsTest(UiTestCase):
         for bad in [
             {"securityOnly": "yes"}, {"securityOnly": None}, {"securityOnly": ""}, {"exclude": "gen"}, {"exclude": [" "]}, {"exclude": ["../x"]}, {"exclude": ["C:/x"]}, {"exclude": ["a\0b"]},
             {"model": " "}, {"model": "a\nb"}, {"model": None}, {"model": 0}, {"effort": "huge"}, {"effort": None}, {"effort": False}, {**full, "kind": "review"}, {"other": 1},
-            {"scanAiReview": "no"}, {"scanAiReview": None}, {"scanOsvLookup": 0}, {"scanOsvLookup": ""},
+            {"scanAiReview": "no"}, {"scanAiReview": None}, {"scanOsvLookup": 0}, {"scanLocalAdvisories": 1}, {"scanOsvLookup": ""},
             {"coverageTarget": -1}, {"coverageTarget": 100.1}, {"coverageTarget": 79.95}, {"coverageTarget": "80"}, {"coverageTarget": True}, {"coverageTarget": None}, {"gates": []},
         ]:
             self.assertEqual(d.api("PUT", url, bad)[0], 400, bad)
@@ -582,7 +582,7 @@ class FullScanTest(UiTestCase):
         self.assertEqual(d.get(f"{url}/scans"), {"scans": [], "latest": None, "trackedBranch": branch, "branches": []})
         limits = {"files": 200, "bytes": 1536 * 1024}
         totals = {"files": 3, "bytes": 19, "lines": 4, "skipped": {"generated": 1}}
-        settings = {"aiReview": True, "osvLookup": True, "resolveUnpinned": False, "osvPackages": 0, "indexLookups": {"unpinned": 0, "pinned": 0, "overLimit": 0, "osvMore": 0}}
+        settings = {"aiReview": True, "osvLookup": True, "localAdvisories": False, "resolveUnpinned": False, "osvPackages": 0, "indexLookups": {"unpinned": 0, "pinned": 0, "overLimit": 0, "osvMore": 0}}
         self.assertEqual(d.get(f"{url}/full-preview"), {"downloaded": True, "branch": branch, "commit": commit, "totals": totals, "limits": limits, **settings})
         self.assertEqual(d.get("/state")["scanLimits"], limits)
         self.assertEqual(seen, [])
@@ -590,7 +590,7 @@ class FullScanTest(UiTestCase):
         full = {"kind": "review", "mode": "full"}
         first = d.run(repo, full)
         self.assertEqual((first["status"], first["errors"], first["commit"], first["branch"], first["totals"]), ("done", [], commit, branch, totals))
-        on = {"scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False}
+        on = {"scanAiReview": True, "scanOsvLookup": True, "scanLocalAdvisories": False, "scanResolveUnpinned": False}
         self.assertEqual(first["options"], {"mode": "full", "exclude": [], "securityOnly": False, "model": "claude-sonnet-5-6", "effort": "medium", **on})
         self.assertEqual(first["progress"][0], "Full review: 3 file(s), 0.0 KB, to send to Claude (Anthropic) at api.anthropic.com, model claude-sonnet-5-6; 1 file(s) skipped")
         self.assertEqual(first["skipped"], [{"path": "package-lock.json", "reason": "generated"}])
@@ -619,6 +619,8 @@ class FullScanTest(UiTestCase):
             "model": "other-model", "provider": second["provider"],
             "exclude": ["gen/**"], "counts": {"critical": 0, "major": 0, "minor": 1}, "securityCount": 1,
             "tally": {"packages": dict.fromkeys(["malicious", "critical", "high", "medium", "low", "none"], 0), "others": {"critical": 0, "major": 0, "minor": 1}}, "qualityCount": 0, "aiSecurity": 1, "aiQuality": 0, "risk": second["risk"], "errorCount": 0, "gateStatus": "passed", "workingTree": True,
+            # The model's one minor finding.
+            "security": {"score": 98, "grade": "B", "items": [{"reason": "Grade B, because only a few Medium or Low findings are open", "points": 1}, {"reason": "1 open Low finding", "points": 1}, {"reason": "not checked: the files that `exclude` names: gen/**", "points": 0}, {"reason": "not checked: 1 generated or minified file: package-lock.json", "points": 0}, {"reason": "not checked: package-lock.json: lockfile version 1 records no licences", "points": 0}], "missing": []},
         })
         self.assertEqual((given["latest"]["securityCount"], given["latest"]["qualityCount"]), (1, 1))
         for bad in [{"kind": "secrets", "mode": "full"}, {**full, "base": "x"}, {"kind": "review", "target": "full"}]:

@@ -26,11 +26,16 @@ Finding  {file, line, severity: "critical"|"major"|"minor", category: "bug"|"sec
          title, body, kind, key, fingerprint?, rule?, cwe?|null, snippet?}
          Only secrets have a fingerprint. Text in it can contain anything: never render it as HTML.
          kind is one of pentest (the security audit, see Audit; never in a scan or a gate), secrets, sast (static analysis), iac (infrastructure files), sca (vulnerable dependencies), licence,
-         crypto (weak cryptography), complexity, docstrings (missing documentation), deadcode, duplicates, ai (the model).
-         key remembers the state of a finding from scan to scan; findings that are the same thing share it. sast, iac and crypto have rule, cwe
+         supplychain (where dependencies come from and what they run; off in scans from before it existed), crypto (weak cryptography), complexity, docstrings (missing documentation), deadcode, duplicates, ai (the model).
+         key remembers the state of a finding from scan to scan; findings that are the same thing share it. sast, iac, supplychain and crypto have rule, cwe
          and snippet; docstrings, deadcode and duplicates have rule only. sca and licence also have {package, version, ecosystem,
-         dev, direct: boolean|null}, sca {advisory, aliases, fixedVersions, malicious, published|null}, licence {licence|null, licenceClass}.
+         dev, direct: boolean|null}, sca {advisory, aliases, fixedVersions, malicious, published|null, exploit?: Exploit}, licence {licence|null, licenceClass}.
          Both can have Resolved.
+         Exploit = {kev: {added, due|null, ransomware: boolean}|null, epss: 0 to 1|null, percentile: 0 to 1|null, asOf}: what the local copies of the CISA list of exploited vulnerabilities and of EPSS
+         say, with days as dates. Without the field there was no such data at the time of the scan: that is unknown, not "not exploited".
+         With kev and epss both null there is no data for this advisory: it has no CVE id, or neither list has it.
+         sast can have confidence: "high"|"medium"|"low", which the page calls "Input traced", "Pattern or partly traced" and "Likely safe", and trace: [{file, line, what}], at most 10 steps of data from its source to the dangerous call. Findings of earlier scans have neither.
+         sast, iac, supplychain and crypto also have digest, a hash of all that the finding is about, and supplychain can have subject, a hash of the whole command or of all packages it is about. No page shows them.
          triage, when present, is {verdict: "real"|"false_positive"|"uncertain", reason, confidence: "high"|"medium"|"low"}: what the model said about it in a
          triage of its scan, see Triage. It is a label: the state, the severity, every count and the gates are the same with and without it.
          secrets, sast and crypto findings have context: "test"|"source", where the file is by the rule that all scanners share: is_test_code() in openaunt/scanners/docstrings.py. A secret in
@@ -51,7 +56,7 @@ Run      {id, repoId, kind: "review"|"secrets"|"audit", did, usedModel: boolean,
          provider, when present, is {id, label, host}: where the requests to the model went. Runs of earlier versions, which knew only Claude, do not have it. A Triage has it too.
          For a GitHub repository mode is "full" for secrets, and a review has, instead of mode, {target: "pull", number, base}
          with the base branch, or {target: "commits", count}. A full scan is a run of every scanner on every tracked file, and of a review
-         by the model: mode "full" in a local repository, {target: "full"} in a GitHub one. Its options also have {scanAiReview, scanOsvLookup, scanResolveUnpinned}.
+         by the model: mode "full" in a local repository, {target: "full"} in a GitHub one. Its options also have {scanAiReview, scanOsvLookup, scanLocalAdvisories, scanResolveUnpinned}.
          The scanners read the files as they are, the model those of the newest commit.
          A full scan also has {kinds, errorsByKind: {<kind>: [string]}, skippedByKind: {<kind>: [{path, reason}]}, facts}. kinds are those it has
          an answer for: not one whose scanner failed. errors has all errors in one list. It is "failed" only when it has no kinds at all, so a
@@ -70,20 +75,27 @@ Run      {id, repoId, kind: "review"|"secrets"|"audit", did, usedModel: boolean,
          A "done" run with errors is incomplete: part of the review failed. A "failed" run can still
          have findings (secrets, when the model could not be reached). risk is null when nothing was
          assessed. finishedAt is null while running, and when the server stopped during the run.
+         advisorySources, when present, is what a full scan with scanLocalAdvisories looked up in: [{name, updated, asOf|null, ageDays}], of the ecosystems of its packages and of kev and epss, by the day of the scan.
+         hasRelations is true for a full scan that stores which package needs which.
          An audit is a run too, with other options and more fields: see Audit.
-Config   {securityOnly: boolean, exclude: [string], model, effort, scanAiReview: boolean, scanOsvLookup: boolean, scanResolveUnpinned: boolean, coverageTarget: number}: the
-         settings of a repository, false, [], "", "", true, true, false and 80 at first. "" means the default in /api/state. coverageTarget is a percentage
-         from 0 to 100 with at most one decimal. The three before it are about full scans: whether the model reviews the code, which needs an API key and costs money, whether the names and versions of
+Config   {securityOnly: boolean, exclude: [string], model, effort, scanAiReview: boolean, scanOsvLookup: boolean, scanLocalAdvisories: boolean, scanResolveUnpinned: boolean, coverageTarget: number}: the
+         settings of a repository, false, [], "", "", true, true, false, false and 80 at first. "" means the default in /api/state. coverageTarget is a percentage
+         from 0 to 100 with at most one decimal. With scanLocalAdvisories a scan with scanOsvLookup sends nothing for it and asks the database on this computer: see /api/advisories. The others are about full scans: whether the model reviews the code, which needs an API key and costs money, whether the names and versions of
          the packages in the lock files go to OSV.dev to look up known vulnerabilities, and whether unpinned Python requirements are resolved, and what those packages need is followed, to the
          newest matching releases of that day for a stated target environment. For that the names and versions of all these packages go to pypi.org, which also gives licences. It is skipped when
          the repository shows another package index. The result is what a new installation would most likely get, not what is deployed.
 Totals   {files, bytes, lines, skipped: {<reason>: <number of files>}}: what a full scan sends to the model, and what it leaves out.
 Scan     {runId, startedAt, finishedAt|null, status, branch|null, commit|null, files|null, lines|null, reviewed: null or {files, lines, skipped}, model|null, provider|null: those of the review, skippedCount|null, exclude, counts, tally: as in Run,
-         securityCount, qualityCount, aiSecurity, aiQuality, risk|null, errorCount, gateStatus: "passed"|"failed"|null}: a full scan. The counts and the risk are about its findings that are open now.
-         securityCount is the number of secrets, sast, iac, sca, licence and crypto findings, and of the ai ones in the category security,
+         securityCount, qualityCount, aiSecurity, aiQuality, risk|null, errorCount, gateStatus: "passed"|"failed"|"not_judged"|null, security: Score}: a full scan. The counts and the risk are about its findings that are open now.
+         securityCount is the number of secrets, sast, iac, sca, licence, supplychain and crypto findings, and of the ai ones in the category security,
          qualityCount that of all others. aiSecurity and aiQuality are the ai ones of these two. gateStatus is that of its newest GateResult, null without one. files and lines are the text files that the scanners read,
          null in scans of earlier versions, and reviewed is what the model got, null when it did not review. skippedCount is what a review leaves out, also when there was none. The fields that can be null are so until the run ends, or when it failed early.
          Also workingTree: true and scope, as in a Run, when they apply.
+Score    {score: 0 to 100|null, grade: "A" to "F"|null, items: [{reason, points}], missing: [{kind|null, why}]}: the security score of a full scan, from its findings about security that are open now,
+         licences among them. The grade is by the table and the levels of the assessment reports, and each has a range: A 100, B 80 to 99, C 60 to 79, D 40 to 59, E 20 to 39, F 0 to 19. items
+         are what took points away, and score is 100 without them, or notes with 0 points: about the AI review when it was not part of the scan, and about supply-chain checks in scans of earlier
+         versions. "not checked: ..." is a part that the scan left out, also by exclude: with one the score is 99 at most, so never an A. One about generated files, or about what the format of a lock file never says, has no points and leaves the A, as has "N findings left out by an openaunt:ignore comment: ...", which is always there when there are any. Without the whole answer of every other check of security, or of an AI review that was part of the scan, score and grade are null, missing says why, and items
+         are what was found so far. That of a repository is the one of its latestScan. See score.py.
 Pull    {repoId, repoName, number, title, author|null, baseRef, headRef, draft, updatedAt|null, htmlUrl|null, headSha|null, review: null or
          {runId, status, startedAt, finishedAt|null, counts, risk|null, errorCount, headShaReviewed|null, stale: boolean|null}}
          review is the newest review run of the pull request. stale is true when the pull request has another newest commit
@@ -119,8 +131,8 @@ Ai       {provider, label, host, model, effort|null, tools: "yes"|"no"|"unknown"
 GET    /api/profile              {saved: boolean, problem|null, choice: Choice, test: Test|null, place|null, providers: [Provider]}. place is "<label> at <host>", and problem why the choice
                                  cannot be used.
 Choice   {provider, model, effort, baseUrl, keyVariable}: each a text, and "" for what the provider decides.
-Provider {id, label, address, needsAddress, example, keyVariable, ownVariable, keyNeeded, keyInEnvironment, keyInSession, listsModels, noList, modelLabel, defaultModel, suggestions: [string],
-         efforts: [string], defaultEffort, note}. No answer ever has a key: keyInEnvironment and keyInSession are only whether there is one. ownVariable: the name can be chosen.
+Provider {id, label, address, needsAddress, ownAddress, example, keyVariable, ownVariable, keyNeeded, keyInEnvironment, keyInSession, listsModels, noList, modelLabel, defaultModel, suggestions: [string],
+         efforts: [string], defaultEffort, note}. No answer ever has a key: keyInEnvironment and keyInSession are only whether there is one. ownVariable: the name can be chosen. ownAddress: there is an address, and another one can be given.
 Test     {at, reached: boolean, tools, schema: "yes"|"no"|"unknown", format: "schema"|"json"|"text", error|null, inputTokens, outputTokens}: what the last test of this choice found. format is how
          answers in JSON are asked for from then on.
 PUT    /api/profile              a Choice, in which all but provider and model can be left out: the answer of GET. Any change drops the test. 400 for an address that is neither https nor
@@ -129,6 +141,12 @@ POST   /api/profile/key          {provider, key}: {provider, keyInSession: true}
 DELETE /api/profile/key          {provider}: {provider, keyInSession: false}
 POST   /api/profile/models       {provider, baseUrl?, keyVariable?}: {models: [string]}, asked from the provider with its key, and kept for ten minutes. 409 without a key, 502 when it fails.
 POST   /api/profile/test         sends one small request to the stored choice, which costs a few tokens: the answer of GET, with the test. 409 before a choice was saved.
+GET    /api/advisories           ?used=true: {file, oldDays, ecosystems: [{name, bytes, records, updated|null, ageDays|null, used?: boolean}], exploitation: {bytes, updated|null, ageDays|null, asOf|null}, hosts: [string],
+                                 job: UpdateJob|null}: the local advisory database. bytes is about how much a first download is, as measured in 2026. used: whether the newest scan of a repository has such packages.
+                                 Nothing is sent for this.
+UpdateJob {status: "running"|"done"|"failed", startedAt, finishedAt|null, ecosystems, bytes, progress: [string], errors: [string]}: the last update since the server started. bytes is what it got so far.
+GET    /api/advisories/update    {job: UpdateJob|null}
+POST   /api/advisories/update    {ecosystems: [name]}: 202 {job}. Downloads the advisories of these ecosystems, or what changed in them, and the data about exploitation. 409 while an update runs.
 GET    /api/repos                {repos: [Repo]}, in the order they were added
                                  ?details=true adds to each {latestScan: Scan|null, scanState: "done"|"running"|"failed"|"never"}: the newest finished full scan, and how the
                                  newest one is, which can be another. This reads the runs of every repository.
@@ -144,7 +162,7 @@ GET    /api/repos/:id/branches   ?search=&refresh=true|false (default): {branche
                                  GitHub, or the one that is checked out; scanned for one with a stored finished scan. The names are what git has: anything can be in them.
                                  GitHub is asked with git, and its answer kept for two minutes. With refresh it is asked again, but not within ten seconds: readAt says when it was.
                                  workingTree is null for a GitHub repository. commit is null before the first one.
-GET    /api/repos/:id/scan-plan  ?branch=&include=&exclude=&scanAiReview=&scanOsvLookup=&scanResolveUnpinned=, include and exclude with one pattern on a line: what a full scan with these
+GET    /api/repos/:id/scan-plan  ?branch=&include=&exclude=&scanAiReview=&scanOsvLookup=&scanLocalAdvisories=&scanResolveUnpinned=, include and exclude with one pattern on a line: what a full scan with these
                                  would do. {branch|null, commit|null, clean: boolean|null, files: null or {selected, total, commit|null}, same: null or {runId, at, errorCount}}.
                                  clean is whether a working tree has only what is in its commit. files is how many tracked files the scope and the exclusions of the Config leave,
                                  from the lists of git, without reading any file: null for a branch that is not downloaded, and of another commit than that of the branch when the copy is older.
@@ -165,7 +183,7 @@ POST   /api/repos/:id/runs       {kind, mode?: "working"|"staged"|"base", base?,
                                  if there are fewer. Rules and learnings come from the base. The run first
                                  downloads or updates the copy. Also answers with the GitHub codes below.
                                  {kind: "review", mode: "full"}, or {kind: "review", target: "full"} for a GitHub repository, is a full scan,
-                                 and also takes scanAiReview, scanOsvLookup and scanResolveUnpinned.
+                                 and also takes scanAiReview, scanOsvLookup, scanLocalAdvisories and scanResolveUnpinned.
                                  It takes branch and scope?: {include?: [pattern], exclude?: [pattern]} too: only the files that match any of include, or all without one, and none of exclude, in addition
                                  to the exclusions. At most 50 patterns of 200 characters in each, which mean what the exclusions do. 400 when they select nothing. See partial scan in "Branches".
                                  A secrets run takes branch as well, in a local repository with mode "full", which is only for that. Without branch it is the default branch on
@@ -173,13 +191,13 @@ POST   /api/repos/:id/runs       {kind, mode?: "working"|"staged"|"base", base?,
                                  A review takes exclude, securityOnly, model and effort from the Config of the repository
                                  where the body does not have them, and a secrets run exclude.
 GET    /api/repos/:id/full-preview
-                                 {downloaded: true, branch|null, commit|null, totals: Totals, limits: {files, bytes}, aiReview, osvLookup, resolveUnpinned, osvPackages,
+                                 {downloaded: true, branch|null, commit|null, totals: Totals, limits: {files, bytes}, aiReview, osvLookup, localAdvisories, resolveUnpinned, osvPackages,
                                  indexLookups: {unpinned, pinned, overLimit, osvMore}}:
-                                 what a full scan with the exclusions of the Config would send, from what is on disk now. aiReview, osvLookup and resolveUnpinned
+                                 what a full scan with the exclusions of the Config would send, from what is on disk now. aiReview, osvLookup, localAdvisories and resolveUnpinned
                                  are the three settings of the Config; totals is what would go to the model, and osvPackages the number of packages
                                  whose name and version would go to OSV.dev, if they are on. indexLookups has the requests to pypi.org, if that is on: those for a name without
                                  a version and for a pinned package, and the packages over the limit, which are not asked about. osvMore is about how many more packages OSV.dev then
-                                 gets, as these are only known after they are resolved. {downloaded: false, aiReview, osvLookup, resolveUnpinned}
+                                 gets, as these are only known after they are resolved. {downloaded: false, aiReview, osvLookup, localAdvisories, resolveUnpinned}
                                  for a GitHub repository without a copy, which this does not download.
                                  ?branch= is for another branch. It is {downloaded: false, branch, ...} without a copy of it, in a local repository with
                                  {commit, export: {files, bytes}} for its files, which are exported first.
@@ -188,7 +206,7 @@ GET    /api/repos/:id/scans      {scans: [Scan], latest: Scan|null, trackedBranc
                                  with its newest one that is "done" and not partial.
 GET    /api/repos/:id/scans/:runId/report
                                  {scan: {runId, status, branch|null, commit|null, startedAt, finishedAt|null, files|null, lines|null, codeLines|null,
-                                   reviewed: null or {files, lines, skipped}, options, gateStatus: as in Scan, errors: {<kind>: [string]}, skipped: {<kind>: [{path, reason}]},
+                                   reviewed: null or {files, lines, skipped}, options, advisorySources: as in a Run or null, gateStatus: as in Scan, errors: {<kind>: [string]}, skipped: {<kind>: [{path, reason}]},
                                    triage: Triage|null},
                                  kinds: [{kind, status: "done"|"failed"|"off"|"running", open, bySeverity: {critical, major, minor}, falsePositives, dismissed, extra,
                                    testCode?: {critical, major, minor}|null}],
@@ -222,7 +240,7 @@ GET    /api/repos/:id/scans/:runId/findings
                                  state=open leaves out the findings in test code, and state=test_code has the open ones there. state=aside is for both states that are not open, and with it &decision=dismissed|false_positive keeps those with one of them. The sorts lines and copies are for duplicates.
                                  &details=true adds affects: {findings: number, places: [{file, line}]} to each finding, all that have its key and so get a state together, with the first 20
                                  places, and to a group affects, the number for all its keys. An advisory of a package and a licence have it too, or null.
-                                 It also adds to each finding {rule, why, place|null, fix|null, owasp|null, measures|null}: the parts of its body, that is the explanation, what is about this
+                                 It also adds to each finding {rule, why, place|null, fix|null, owasp|null, measures|null, confidenceWhy? (why the confidence is low)}: the parts of its body, that is the explanation, what is about this
                                  place only and what to do; the category of the weakness in the OWASP Top 10; and {name, complexity?, lines?} of a complex or undocumented function, or
                                  {lines, copies, places: [{file, line, end}]} of a duplicated block, with at most six places. A group gets those of why, fix and owasp that all its listed findings share.
                                  It also adds {matching, of: number, choices: {severity|state|triage|rule|owasp: [{value, title?, count}]}}: how many findings pass the filters, of how
@@ -263,6 +281,20 @@ GET    /api/repos/:id/scans/:runId/packages
                                  &dev=true|false and &direct=true|false|unknown keep the packages with this value, &include= and &exclude= those with a lock file in these paths, as for
                                  the findings. &details=true adds {matching, of, choices} as there, the fields for it below, the filters &level=malicious|critical|high|medium|low|none
                                  and &fix=true|false, &relation= as for the findings, and the sorts level and advisories (by advisoryFindings).
+GET    /api/repos/:id/scans/:runId/graph
+                                 ?file=&package=<ecosystem>|<name>|<version>: {files: [{file, status, packages, vulnerable}], graph: Graph|null}. files are the lock files, those with the most
+                                 vulnerable packages first, and graph is of the first one or of file. With package only the files that have it are there. status: "recorded", "not_recorded" (the lock file does
+                                 not say which package needs which, or none needs another) or "older" (the scan is of a version that did not store it). 404 without a list of packages, or for another file. Without a file files is empty and graph null
+         Graph   {file, status, packages, vulnerable, nodes: [{ecosystem, name, version, direct|null, dev, level|null, advisories, needs: [index]|null, needsMore?, notListed?}], moreNodes,
+                 targets: [{node: index, paths: [{nodes: [index], leftOut}], morePaths}], moreTargets}. targets are the package or the vulnerable ones, at most 100, the most severe first, and paths the shortest ways to it from
+                 a package that the project names itself, or that nothing in the file needs, at most 5. A path has at most 12 packages: leftOut is how many are missing in its middle.
+                 needs is null when the file does not say it, and notListed is the number of needs that are not in the file. There are at most 10,000 nodes with 50,000 needs together: moreNodes packages
+                 and needsMore needs are not in the answer.
+GET    /api/repos/:id/scans/:runId/export
+                                 ?format=json|sarif|html|cyclonedx|openvex: a file. json is as from openaunt scan --json, and each finding has its state. sarif and html have the open findings.
+                                 cyclonedx is the SBOM with VEX. A false positive about an advisory is a decision there, as are those in .openaunt-vex.json of the repository as it is now. Every other
+                                 vulnerability is in_triage, also a dismissed one. Each decision says which of the two it is from: in a property openaunt:decision-source, or in status_notes. When that file cannot be read because the files of the scan are gone, the document says so. 409 for a scan that is not "done", for VEX
+                                 without a lookup of vulnerabilities or with a .openaunt-vex.json that is not valid, and for openvex without a vulnerability
 GET    /api/repos/:id/scans/:runId/licences
                                  ?tab=attention (default)|healthy|dismissed&search=&sort=&page=: {licences: [Licence], ...}, 100 on a page.
                                  sort: name, ecosystem, file, licence, class, which is the default: copyleft, unknown, none, permissive. Python lock files record no licences: these have licence null, in healthy.
@@ -277,6 +309,7 @@ Resolved {resolved?: {from, how, on, target, markerIgnored?}, conflicts?: [{file
          package index was read from: expression, classifiers, text or classifiers+text. Package and Licence have both when they apply.
 Package  {ecosystem, name, version, file, line, files (at most 20), fileCount, dev, direct|null, source, licence|null, licenceClass, severity|null, vulnerabilities:
          number, malicious, fixedVersion|null, advisories: [{id, aliases, severity, summary, fixed: [string], malicious, published|null, key, state, reason?, note?, stateAt?}]}
+         With details=true each advisory also has exploit: Exploit|null.
          A version of a package, with the first lock file and line it is in. fixedVersion is a version that is at or above
          each fixed version of every advisory, null when one has none or when they cannot be compared. severity and vulnerabilities are about the open advisories, and in dismissed about all.
          vulnerabilities is the number of different advisories. With details=true also advisoryFindings, the number of findings about these in all lock files, the fields of Relation, level: "malicious"|"critical"|"high"|"medium"|"low"|null, about the same advisories, and fixAvailable, whether one of them names a fixed version above this one. Its
@@ -343,7 +376,7 @@ GET    /api/overview             {repositories: number, findings: {critical, maj
                                  packages: null or {malicious, critical, high, medium, low, none}: package versions with open advisories, each once under the highest,
                                  vulnerable: null or {packages, advisories, byLevel, repositories: [Where + {packages, advisories}]}: all together, and each repository that has any.
                                  Here and in Kind the runId is that of the scan with the findings, null for another run, and from is its date when a newer scan has no answer for the kind,
-                                 gates: {passed, failed, none, failedIn: [Where + {commit|null, startedAt}]}: of the newest finished scans, coverage: [{repoId, repoName, percent, target, at}],
+                                 gates: {passed, failed, not_judged, none, failedIn: [Where + {commit|null, startedAt}]}: of the newest finished scans, coverage: [{repoId, repoName, percent, target, at}],
                                  audits: the newest of each repository, as in /api/audits, targets: {registered, verified, unverified, checked, withFindings}, setAside: {dismissed,
                                  falsePositives, places: [Where + {type: "scan"|"audit", count}]}: in the newest finished scan and the audits that count, top: [Hot] (5), with plain findings,
                                  next: [{step, count, id|null}] (5), trend: [Where + {scans: [{runId, startedAt, finishedAt, securityCount, qualityCount, aiSecurity, aiQuality, errorCount}]}]: the last 10 finished scans, oldest first,
@@ -423,16 +456,26 @@ Upload   {id, at, commit, branch|null, source: "api"|"command", format: "cobertu
          notable: boolean, leftOut: {files, lines}}: a coverage report that was uploaded about a commit. Lines are those that the report has. Percentages have one decimal and
          are rounded down. change is that of percent, in points, from the upload before it, whatever its commit and branch; notable is true from 1 point
          on, up or down. leftOut has what was over the limits of 20,000 files and 2,000,000 lines, and is in none of the numbers.
-Gate     {id, gate, enabled: boolean, operator, threshold, severity|null, testCode?: boolean}: a condition that describes FAILURE. gate is
+Gate     {id, gate, enabled: boolean, operator, threshold, severity|null, testCode?: boolean, confidence?, licenceClass?}: a condition that describes FAILURE. gate is
          a kind of finding   operator "more_than": fails when more than threshold (a whole number, 0 to 4,999) open findings have this severity or a higher one
                              testCode is for secrets, sast and crypto only, false when left out: whether the open findings in test code count too
+                             confidence is for sast only, high, medium or low, as in a Finding: only findings of at least this confidence count. All do when it is left out
          coverage            operator "below": fails when the percentage is below threshold (0 to 100, at most one decimal); severity is null
          coverage_change     operator "drops_more_than": fails when it fell by more than threshold points; threshold and severity as for coverage
-GateResult {id, runId, at, commit|null, branch|null, status: "passed"|"failed", gates: [{id, gate, status: "passed"|"failed"|"not_applicable", value: number|null,
-         threshold, message}]}: what the enabled gates said about a full scan. It is failed when one of them is, else passed, also when none was applicable.
-         value is a number of findings, a percentage or a change in points. message is a sentence, which can quote the error of a scanner: plain text.
+         or a security policy, which no repository has at first. Findings in test code never count for these:
+         known_exploited     operator "more_than": fails with more than threshold open vulnerabilities that CISA lists as exploited; severity is null
+         epss                operator "at_or_above": fails when EPSS gives an open vulnerability a probability of threshold percent (0 to 100, at most one decimal) or more; severity is null
+         fix_available       operator "more_than": fails with more than threshold open vulnerabilities of this severity or a higher one that a version above the one in use fixes
+         open_days           operator "open_longer_than": fails when a security finding of this severity or a higher one has been open for more than threshold (0 to 3,650) days, by the
+                             stored scans of the branch: from the first one after which it was open without a break
+         licence_class       operator "more_than": fails with more than threshold open findings about packages whose licence has the licenceClass copyleft, unknown or none; severity is null
+GateResult {id, runId, at, commit|null, branch|null, status: "passed"|"failed"|"not_judged", gates: [{id, gate, status: "passed"|"failed"|"not_applicable", value: number|null,
+         threshold, message}]}: what the enabled gates said about a full scan. It is failed when one of them is, else passed when one of them is, and not_judged when none could be judged or the sca gate could not.
+         value is a number of findings, a percentage, a change in points, or for open_days the age of the oldest finding in days. message is a sentence, which can quote the error of a scanner: plain text.
          A gate whose scanner reported an error is failed. not_applicable: the scan was not asked to look for this kind, there is no upload for its commit, or
-         no upload before that to compare with. Every full scan that ends as "done" gets a result, if a gate is enabled. It says how things were
+         no upload before that to compare with, or a policy cannot be judged: for sca, known_exploited, epss and fix_available the look-up of vulnerabilities was not complete, or more findings were found than are stored; for these and licence_class
+         a dependency file was not read whole, has no lock file or is excluded; the findings have no Exploit, no EPSS value or no confidence, their fixed versions cannot
+         be compared, no file records some licences, or the scans that would say how old they are were deleted. One that is broken by what is known is failed all the same. Every full scan that ends as "done" gets a result, if a gate is enabled. It says how things were
          then: a finding whose state changes, an upload or other gates do not change it. The newest 20 of a scan are kept, as long as the scan is.
 POST   /api/repos/:id/coverage   {commit, branch?, report}: the text of a Cobertura XML or LCOV report of at most 20 MB; this body alone can have 28 MB. commit is an id in the
                                  repository, in full or its first 4 or more digits. 201 {upload: Upload, warning: string|null}, a warning when git tracks none of
@@ -451,13 +494,13 @@ GET    /api/repos/:id/coverage/uploads/:uploadId/files
 DELETE /api/repos/:id/coverage/uploads/:uploadId
                                  {}. The upload after it is then compared with the one before it.
 GET    /api/repos/:id/gates      {gates: [Gate], defaults: boolean}. defaults is true until gates are stored: then these are any open secret, any open critical finding of sast,
-                                 iac, sca and ai, and one gate for each other kind, for coverage (below the coverageTarget) and for coverage_change, which are not enabled.
+                                 iac, sca, supplychain and ai, and one gate for each other kind, for coverage (below the coverageTarget) and for coverage_change, which are not enabled.
 PUT    /api/repos/:id/gates      {gates: [Gate]}, at most 30: replaces the list. id is any text of letters, digits, "-" and "_", 64 at most, once in the list. enabled is true, severity
                                  minor and operator the only one there is when left out. Answers like GET.
 POST   /api/repos/:id/gates/evaluate
                                  {runId}: evaluates a "done" full scan again, with the gates, states and uploads of now. 201 {result: GateResult}; 409 when no
                                  gate is enabled or the scan is not "done", or is partial
-GET    /api/gates/results        ?repo=<id>&status=passed|failed&gate=<gate>&from=<day>&to=<day>&search=<start of a commit id>&page=:
+GET    /api/gates/results        ?repo=<id>&status=passed|failed|not_judged&gate=<gate>&from=<day>&to=<day>&search=<start of a commit id>&page=:
                                  {results: [GateResult + {repoId, repoName, counts: {passed, failed, notApplicable}}], ...}, newest first, 50 on a page.
                                  gate keeps those in which such a gate was enabled, also if it was not applicable. &newest=true keeps the newest one of the newest finished full scan
                                  of each repository, as the Overview counts them. Only results of scans of the tracked branch are there, unless &allBranches=true.
@@ -651,11 +694,13 @@ GET    /github/callback          ?code=&state=: where GitHub sends the browser b
 import contextlib
 import errno
 import io
+import itertools
 import math
 import os
 import re
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -671,7 +716,7 @@ from socketserver import TCPServer
 from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
-from .. import __version__, dast, legacy, recon
+from .. import __version__, advisories, dast, legacy, recon
 from ..assessment import build_assessment, render_html
 from ..audit import DEFAULT_CALLS, MAX_CALLS, MAX_TITLE, MIN_CALLS, AuditStage, _audited_names, _check_focus, _check_options, _in_focus, run_audit
 from ..audit import _text as clean_text
@@ -687,13 +732,16 @@ from ..scanners.run import Transport, excluded_files, identified, is_security, p
 from ..scanners.sast import _snippet
 from ..scanners.sbom import to_cyclonedx
 from ..triage import BUDGET, DEFAULT_REQUESTS, MAX_REQUESTS, MIN_REQUESTS, NOT_SIGNED_IN, VERDICTS, _Code, _left, _plan, _why_not, apply_verdicts, preview_triage, triage_findings
-from . import analytics, coverage, gates, inventory, ownership, scans, trends
+from . import analytics, coverage, exports, gates, inventory, ownership, scans, trends
 from .clone import GONE, assert_exportable, branch_copy_path, check_out, commit_size, copy_path, exported, in_units, note_use, open_branch_copy, open_copy, pull_ref, remote_branch, remove_copy, remove_exports, update_branch_copy, update_copy
 from .github import Github, is_full_name, same_text, stop_programs
 from .repo import MAX_REF, HttpError, commit_of, committed_excerpt, excerpt, get_guidance, git_info, has_copy, is_branch_name, is_clean, is_missing, is_network_path, local_branches, metrics, open_repo, put_guidance, root_of, selected_files
 from .report import html_report, markdown_report
 from .workbook import MIME as XLSX, workbook
+from ..vex import read_statements
+from .graph import dependency_graph
 from .move import settle_data_dir
+from .score import security_score, unknown_by_exclude
 from .store import MAX_RUNS, PARTS, DamagedFile, Store, _whole, data_dir_in_use, is_partial, is_scan, iso_date, new_run_id, now_ms, parse_json, patiently, repo_id
 
 DEFAULT_PORT = 4319
@@ -744,7 +792,11 @@ NOTHING_SELECTED = "the file scope selects no tracked file of this branch, so th
 # Of a repository in one answer.
 MAX_BRANCHES = 500
 # The settings of a scan, on top of those that every review has, with what they are at first.
-SCAN_SETTINGS = {"scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False}
+SCAN_SETTINGS = {"scanAiReview": True, "scanOsvLookup": True, "scanLocalAdvisories": False, "scanResolveUnpinned": False}
+# About how many bytes the first download of an ecosystem is, as the server of OSV.dev said on 2026-12-31, and that of the two lists about exploitation.
+DOWNLOAD_BYTES = {"npm": 226_000_000, "PyPI": 39_000_000, "crates.io": 4_000_000, "Go": 13_000_000, "Maven": 11_000_000, "Packagist": 12_000_000}
+EXPLOITATION_BYTES = 5_000_000
+EXPORTS = {"json": "json", "sarif": "sarif", "html": "html", "cyclonedx": "vex.cdx.json", "openvex": "openvex.json"}
 COVERAGE_TARGET = 80
 # The choice of the AI model before the user made one.
 NO_CHOICE = {"provider": "anthropic", "model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT, "baseUrl": "", "keyVariable": "", "test": None}
@@ -1295,6 +1347,7 @@ def _to_scan(run: dict, states: dict, gate_status: str | None) -> dict:
         "risk": run["risk"] and risk_level(findings),
         "errorCount": len(run["errors"]),
         "gateStatus": gate_status,
+        "security": security_score(run, findings),
         **scans.place_of(run),
     }
 
@@ -1305,9 +1358,9 @@ def _scan_state(finished: list[dict], attempt: dict | None) -> str:
 
 
 def _answers(run: dict) -> dict[str, str]:
-    """For each kind what a finished scan says about it: done, failed, or off when the user left it out. Scans of earlier versions have no answer for most."""
+    """For each kind what a finished scan says about it: done, failed, or off when the user left it out or it is newer than the scan. Scans of earlier versions have no answer for most."""
     said = {kind: scans._status(run, kind) for kind in FINDING_KINDS}
-    return {kind: "failed" if status == "off" and kind not in ("ai", "sca") else status for kind, status in said.items()}
+    return {kind: "failed" if status == "off" and kind not in ("ai", "sca", "supplychain") else status for kind, status in said.items()}
 
 
 def _place(repo: dict, run: dict | None) -> dict:
@@ -1341,7 +1394,7 @@ def _what_counts(options: dict, provider: dict | None) -> dict:
     """Of the options of a full scan those that its result depends on, to compare two scans of one commit. Those of the review only when there is one."""
     review = {**{name: options.get(name) or None for name in ("securityOnly", "model", "effort")}, "provider": provider} if options.get("scanAiReview") else {}
     scope = options.get("scope") or {}
-    return {**{name: options.get(name) for name in SCAN_SETTINGS}, "exclude": sorted(set(options["exclude"])), "scope": {name: sorted(patterns) for name, patterns in scope.items()}, **review}
+    return {**{name: options.get(name) for name in SCAN_SETTINGS}, "scanLocalAdvisories": bool(options.get("scanLocalAdvisories")), "exclude": sorted(set(options["exclude"])), "scope": {name: sorted(patterns) for name, patterns in scope.items()}, **review}
 
 
 def _with_missing(repo: dict) -> dict:
@@ -1491,6 +1544,29 @@ def _chosen_packages(rows: list[dict], components: list[dict], query: dict, filt
     return shown, {"matching": matching, "of": len(rows), "choices": {name: [{"value": value, "count": count[value]} for value in FILTER_VALUES[name] if count[value]] for name, count in counts.items()}}
 
 
+class _Counted:
+    """A response that tells how many bytes were read from it."""
+
+    def __init__(self, response: Any, count: Callable[[int], None]):
+        self._response, self._count, self.headers = response, count, response.headers
+
+    def __enter__(self) -> "_Counted":
+        return self
+
+    def __exit__(self, *reason: Any) -> None:
+        self._response.close()
+
+    def _counted(self, data: bytes) -> bytes:
+        self._count(len(data))
+        return data
+
+    def read1(self, size: int) -> bytes:
+        return self._counted(self._response.read1(size))
+
+    def readline(self, size: int) -> bytes:
+        return self._counted(self._response.readline(size))
+
+
 class Dashboard:
     """What the endpoints do. In tests `make_stage` and `audit_stage` replace the model, `osv` the way to OSV.dev, `web` that to web sites,
     `txt` the lookup of TXT records, and `triage_transport`, one of httpx, the way to the model for a triage.
@@ -1533,6 +1609,8 @@ class Dashboard:
         self._prints = {}
         # The keys that the user gave for this session, by the id of the provider. Nowhere else, and never in an answer. Guarded by `_lock`.
         self._keys = {}
+        # The update of the local advisory database that runs now or was the last one, or None. Replaced, never changed, except for its bytes and progress. Guarded by `_lock`.
+        self._update = None
         # The models that a provider listed, by its id, address and key: (when they are asked for again, ids). Guarded by `_lock`.
         self._models = {}
 
@@ -1951,11 +2029,20 @@ class Dashboard:
                 raise problem
             return review(changes)
 
+        local = None
+        if options["scanOsvLookup"] and options["scanLocalAdvisories"]:
+            try:
+                local = advisories.Local()
+            except sqlite3.Error as err:
+                _log(err)
+                raise HttpError(409, f"the local advisory database cannot be read; delete {advisories.DATABASE} in the data directory and update it again on the Settings page") from None
         result = scan_everything(
             root,
             exclude=options["exclude"],
             lookup=options["scanOsvLookup"],
-            transport=self._osv,
+            # Nothing is sent, so names that may be private can be looked up as well.
+            lookup_unverified=bool(local),
+            transport=local or self._osv,
             resolve_unpinned=options["scanResolveUnpinned"],
             review=review_all if options["scanAiReview"] else None,
             on_progress=say,
@@ -1967,7 +2054,12 @@ class Dashboard:
                 patiently(lambda: self.store.save_part(run, part, value))
         # Those of the review as they are, because the page shows them alone for a run that is one.
         errors = [error if kind == "ai" else f"{kind}: {error}" for kind, lines in result["errorsByKind"].items() for error in lines]
-        return {**result, "errors": errors, "skipped": changes["skipped"]}
+        used = {}
+        if local:
+            if local.old:
+                say(f"The local advisory data is old: {', '.join(local.old)}. Update it on the Settings page.")
+            used = {"advisorySources": [{"name": name, "updated": f"{row['updated']}Z", "asOf": row["asOf"], "ageDays": row["ageDays"]} for name, row in local.sources.items() if name in {*local.used, "kev", "epss"}]}
+        return {**result, **used, "hasRelations": True, "errors": errors, "skipped": changes["skipped"]}
 
     def _audit(self, root: str, run: dict, connection: Connection) -> dict:
         """The work of an audit by the model, which reads the files of `root`."""
@@ -2072,6 +2164,7 @@ class Dashboard:
             result = review_changes(
                 changes,
                 **start,
+                exclude=options["exclude"],
                 security_only=options["securityOnly"],
                 model=options["model"],
                 effort=options["effort"],
@@ -2280,6 +2373,7 @@ class Dashboard:
                     # Of Claude it is the SDK that knows it, so this is the host.
                     "address": connect(id).host if id == "anthropic" else provider.address,
                     "needsAddress": id != "anthropic" and not provider.address,
+                    "ownAddress": id == "ollama",
                     "example": provider.example,
                     "keyVariable": variables[id],
                     "ownVariable": provider.variable == OWN_VARIABLE,
@@ -2298,6 +2392,62 @@ class Dashboard:
                 for id, provider in PROVIDERS.items()
             ],
         }
+
+    # The local advisory database
+
+    def advisory_status(self, ids: tuple, query: dict, body: dict) -> dict:
+        used = {"used": set()} if _is_true(query, "used", "false") else {}
+        for stock in self._stocks("components")[0] if used else ():
+            used["used"] |= {component["ecosystem"] for component in stock.items}
+        try:
+            known = advisories.status()
+        except sqlite3.Error as err:
+            _log(err)
+            raise HttpError(409, f"the local advisory database cannot be read; delete {advisories.DATABASE} in the data directory and update it again") from None
+        sources = {source["name"]: source for source in known["sources"]}
+
+        def about(source: dict) -> dict:
+            return {"updated": source.get("updated"), "ageDays": source.get("ageDays")}
+
+        ecosystems = [{"name": name, "bytes": size, "records": sources.get(name, {}).get("records", 0), **about(sources.get(name, {})), **({"used": name in used["used"]} if used else {})} for name, size in DOWNLOAD_BYTES.items()]
+        # The older of the two.
+        listed = [sources.get(name, {}) for name in ("kev", "epss")]
+        oldest = min(listed, key=lambda source: source.get("updated") or "")
+        exploitation = {"bytes": EXPLOITATION_BYTES, **about(oldest), "asOf": oldest.get("asOf")}
+        hosts = [urlsplit(url).hostname for url in (advisories.OSV_BUCKET, advisories.KEV_URL, advisories.EPSS_URL)]
+        return {"file": known["file"], "oldDays": advisories.OLD_DAYS, "ecosystems": ecosystems, "exploitation": exploitation, "hosts": hosts, **self.advisory_update(ids, {}, {})}
+
+    def advisory_update(self, ids: tuple, query: dict, body: dict) -> dict:
+        with self._lock:
+            return {"job": self._update and {**self._update, "progress": list(self._update["progress"])}}
+
+    def update_advisories(self, ids: tuple, query: dict, body: dict) -> tuple:
+        _only_fields(body, ["ecosystems"])
+        wanted = body.get("ecosystems")
+        if not isinstance(wanted, list) or any(name not in advisories.ECOSYSTEMS for name in wanted):
+            raise HttpError(400, f"ecosystems must be a list of {', '.join(advisories.ECOSYSTEMS)}")
+        job = {"status": "running", "startedAt": iso_date(now_ms()), "finishedAt": None, "ecosystems": [name for name in advisories.ECOSYSTEMS if name in wanted], "bytes": 0, "progress": [], "errors": []}
+        with self._lock:
+            if self._update and self._update["status"] == "running":
+                raise HttpError(409, "an update of the local advisory database is already running")
+            self._update = job
+
+        def count(size: int) -> None:
+            with self._lock:
+                job["bytes"] += size
+
+        def work() -> None:
+            try:
+                failed = advisories.update(job["ecosystems"], job["progress"].append, lambda url: _Counted(advisories._open(url), count))
+            except Exception as err:
+                _log(err)
+                failed = ["The update failed; the terminal has the details."]
+            with self._lock:
+                self._update = {**job, "status": "failed" if failed else "done", "finishedAt": iso_date(now_ms()), "errors": failed}
+
+        # ponytail: it cannot be cancelled, like every other job here. A stop of the server ends it, and the earlier data stays.
+        threading.Thread(target=work, daemon=True).start()
+        return 202, self.advisory_update(ids, {}, {})
 
     def save_profile(self, ids: tuple, query: dict, body: dict) -> dict:
         fields = ["provider", "model", "effort", "baseUrl", "keyVariable"]
@@ -2474,7 +2624,7 @@ class Dashboard:
     def full_preview(self, ids: tuple, query: dict, body: dict) -> dict:
         repo = self._find_repo(ids[0])
         config = _config_of(repo)
-        settings = {"aiReview": config["scanAiReview"], "osvLookup": config["scanOsvLookup"], "resolveUnpinned": config["scanResolveUnpinned"]}
+        settings = {"aiReview": config["scanAiReview"], "osvLookup": config["scanOsvLookup"], "localAdvisories": config["scanLocalAdvisories"], "resolveUnpinned": config["scanResolveUnpinned"]}
         root, about = self._to_preview(repo, _branch_option(query))
         if not root:
             return {"downloaded": False, **about, **settings}
@@ -2539,6 +2689,52 @@ class Dashboard:
         components = self.store.read_part(run["repoId"], run["id"], "components") if run["options"].get("scanResolveUnpinned") else None
         summaries = {**report["summaries"], "resolution": None if components is None else scans.resolution(run, components)}
         return {**report, "scan": {**report["scan"], "gateStatus": self._gate_status(run)}, "summaries": summaries}
+
+    def scan_graph(self, ids: tuple, query: dict, body: dict) -> dict:
+        run, states = self._find_scan(ids)
+        components = self._components(run)
+        wanted = tuple(query["package"].split("|")) if "package" in query else None
+        if wanted and len(wanted) != 3:
+            raise HttpError(400, "package must be <ecosystem>|<name>|<version>")
+        graphs = dependency_graph(components, scans.package_rows(components, states, "vulnerable", run["findings"]), bool(run.get("hasRelations")), wanted)
+        chosen = next((graph for graph in graphs if graph["file"] == query.get("file", graph["file"])), None)
+        if not chosen and graphs:
+            raise HttpError(404, "this scan has no such lock file")
+        files = [{name: g[name] for name in ("file", "status", "packages", "vulnerable")} for g in graphs]
+        return {"files": files, "graph": chosen}
+
+    def scan_export(self, ids: tuple, query: dict, body: dict) -> Response:
+        wanted = _one_of("format", query.get("format", ""), list(EXPORTS))
+        run, states = self._find_scan(ids)
+        repo = self._find_repo(ids[0])
+        if run["status"] != "done":
+            raise HttpError(409, "only a finished scan can be downloaded")
+
+        def part(name: str) -> list[dict] | None:
+            return self.store.read_part(repo["id"], run["id"], name)
+
+        headers = _download("vex" if "vex" in EXPORTS[wanted] else "scan", repo["name"], EXPORTS[wanted], run["finishedAt"][:10])
+        if wanted == "html":
+            return Response(200, HTML, well_formed(exports.as_html(run, states, repo["name"])).encode(), headers)
+        if wanted == "json":
+            document = exports.as_json(run, states, part("components"), part("assets"))
+        elif wanted == "sarif":
+            document = exports.as_sarif(run, states)
+        elif scans._status(run, "sca") != "done":
+            raise HttpError(409, "this scan has no answer about known vulnerabilities, so there is nothing to make a statement about; start a new scan that looks them up")
+        else:
+            statements, problem = [], None
+            try:
+                statements = read_statements(self._root_of_run(repo, run))
+            except (HttpError, GitError, OSError):
+                problem = "The decisions in .openaunt-vex.json are not included, because the files that the scan read are not there any more, or another branch is checked out."
+            except ValueError as err:
+                raise HttpError(409, str(err)) from None
+            try:
+                document = exports.as_vex(run, states, self._components(run), repo["name"], iso_date(now_ms()), statements, problem, openvex=wanted == "openvex")
+            except ValueError as err:
+                raise HttpError(409, str(err)) from None
+        return Response(200, JSON, to_json(document, 2).encode(), headers)
 
     def scan_findings(self, ids: tuple, query: dict, body: dict) -> dict:
         kind = _one_of("kind", query["kind"], list(FINDING_KINDS)) if "kind" in query else None
@@ -2857,13 +3053,24 @@ class Dashboard:
         results = self.store.gate_results(run["repoId"], run["id"])
         return results[-1]["status"] if results else None
 
+    # ponytail: reads all stored scans of the branch, but only when a gate is about the age of findings. Store the time with the findings if that gets slow.
+    def _age_of_findings(self, repo: dict, run: dict, states: dict) -> dict:
+        """The history that gates.evaluate() takes, from the scans of the branch of this one up to it. It may not be stored yet."""
+        since, run_ids = {}, self.store._run_ids(repo["id"])
+        earlier = self._finished_scans(repo, [id for id in run_ids if id < run["id"]], self._branch_of(repo, run, self._tracked(repo)), set())
+        steps, _ = trends.history(itertools.chain(earlier, [run]), states, since)
+        return {"since": since, "now": iso_date(now_ms()), "cut": steps[0]["at"] if len(run_ids) >= MAX_RUNS else None}
+
     def _evaluate(self, run: dict) -> dict | None:
         """Evaluate the gates for a completed scan and store the result. None when no gate is enabled."""
         # Held to the end: the repository or the scan could be removed in between.
         with self.store.lock:
             repo = self._find_repo(run["repoId"])
-            report = scans.report(run, self.store.states(repo["id"]))
-            found = gates.evaluate(self._gates_of(repo)[0], report, self.store.coverages(repo["id"]))
+            states, listed = self.store.states(repo["id"]), self._gates_of(repo)[0]
+            history = self._age_of_findings(repo, run, states) if any(gate["enabled"] and gate["gate"] == "open_days" for gate in listed) else None
+            # A new run still has them itself.
+            components = run.get("components") or self.store.read_part(repo["id"], run["id"], "components") or []
+            found = gates.evaluate(listed, scans.report(run, states), self.store.coverages(repo["id"]), scans.with_states(run["findings"], states), history, components, unknown_by_exclude(run))
             if not found:
                 return None
             result = {"id": new_run_id(), "runId": run["id"], "at": iso_date(now_ms()), "commit": run.get("commit"), "branch": run.get("branch"), **found}
@@ -2899,8 +3106,8 @@ class Dashboard:
         return 201, {"result": result}
 
     def gate_results(self, ids: tuple, query: dict, body: dict) -> dict:
-        status = _one_of("status", query["status"], ["passed", "failed"]) if "status" in query else None
-        gate = _one_of("gate", query["gate"], list(gates.GATES)) if "gate" in query else None
+        status = _one_of("status", query["status"], ["passed", "failed", "not_judged"]) if "status" in query else None
+        gate = _one_of("gate", query["gate"], [*gates.GATES, *gates.POLICIES]) if "gate" in query else None
         first, last = _days(query, "0001-01-01", "9999-12-31")
         commit = query.get("search", "").strip(JS_SPACE).lower()
         newest, everywhere = _is_true(query, "newest", "false"), _is_true(query, "allBranches", "false")
@@ -3763,7 +3970,7 @@ class Dashboard:
         current = [{**f, "repoId": id} for id, findings in found.items() for f in findings]
         by_state = {"done": [], "running": [], "failed": [], "never": []}
         answers: dict[str, Counter] = {kind: Counter() for kind in inventory.HOT_KINDS + FINDING_KINDS}
-        incomplete, gate_places, coverage_rows, audits, trend = [], {"passed": [], "failed": [], "none": []}, [], [], []
+        incomplete, gate_places, coverage_rows, audits, trend = [], {"passed": [], "failed": [], "not_judged": [], "none": []}, [], [], []
         aside, aside_places, newest_scans = Counter(), [], {}
         for repo in repos:
             id = repo["id"]
@@ -3917,6 +4124,18 @@ class Dashboard:
         type, text = (HTML, html_report(sections, now)) if format == "html" else ("text/markdown; charset=utf-8", markdown_report(sections, now))
         return Response(200, type, well_formed(text).encode(), headers)
 
+    def _finished_scans(self, repo: dict, run_ids: list[str], branch: str | None, seen: set[str | None]) -> Iterable[dict]:
+        """Those of one branch, the oldest first. All branches that have any are added to `seen`."""
+        tracked = self._tracked(repo)
+        for run_id in reversed(run_ids):
+            run = _whole(self.store.read_run, repo["id"], run_id)
+            # A file that a partial scan left out is not a fixed finding.
+            if run and run["status"] == "done" and is_scan(run) and not is_partial(run):
+                name = self._branch_of(repo, run, tracked)
+                seen.add(name)
+                if name == branch:
+                    yield run
+
     # ponytail: reads all stored scans of the repositories on each call. Keep what trends.history() remembers of a scan if that gets slow.
     def fixed_report(self, ids: tuple, query: dict, body: dict) -> dict:
         first, last = _recent_days(query)
@@ -3927,25 +4146,13 @@ class Dashboard:
         if asked is not None and "repo" not in query:
             raise HttpError(400, "branch needs the repository that it is in")
 
-        def finished_scans(repo: dict, run_ids: list[str], branch: str | None, seen: set[str | None]) -> Iterable[dict]:
-            """Those of one branch. All branches that have any are added to `seen`."""
-            tracked = self._tracked(repo)
-            for run_id in reversed(run_ids):
-                run = _whole(self.store.read_run, repo["id"], run_id)
-                # A file that a partial scan left out is not a fixed finding.
-                if run and run["status"] == "done" and is_scan(run) and not is_partial(run):
-                    name = self._branch_of(repo, run, tracked)
-                    seen.add(name)
-                    if name == branch:
-                        yield run
-
         repos, is_tracked = [], True
         for repo in self._repos_of(query):
             with self.store.lock:
                 run_ids = self.store._run_ids(repo["id"])
             branch, seen = asked or self._tracked(repo), set()
             is_tracked = is_tracked and branch == self._tracked(repo)
-            repos.append({"repoId": repo["id"], "repoName": repo["name"], "branch": branch, "seen": seen, "runs": finished_scans(repo, run_ids, branch, seen), "stored": len(run_ids), "states": self.store.states(repo["id"])})
+            repos.append({"repoId": repo["id"], "repoName": repo["name"], "branch": branch, "seen": seen, "runs": self._finished_scans(repo, run_ids, branch, seen), "stored": len(run_ids), "states": self.store.states(repo["id"])})
         found = trends.over_time(repos, first, last, MAX_RUNS)
         choices = {name: [{"value": value, "count": count} for value, count in Counter(f[name] for f in found["fixed"]).most_common()] for name in ("kind", "severity")}
         rows = [f for f in found["fixed"] if kind in (None, f["kind"]) and severity in (None, f["severity"])]
@@ -4145,6 +4352,9 @@ ROUTES = [
     ("DELETE", "/api/profile/key", Dashboard.forget_key),
     ("POST", "/api/profile/models", Dashboard.models),
     ("POST", "/api/profile/test", Dashboard.test_profile),
+    ("GET", "/api/advisories", Dashboard.advisory_status),
+    ("GET", "/api/advisories/update", Dashboard.advisory_update),
+    ("POST", "/api/advisories/update", Dashboard.update_advisories),
     ("GET", "/api/repos", Dashboard.repos),
     ("POST", "/api/repos", Dashboard.add_repo),
     ("POST", "/api/repos/sync", Dashboard.sync),
@@ -4164,6 +4374,8 @@ ROUTES = [
     ("GET", "/api/repos/([0-9a-f]+)/scans/([0-9TZa-f-]+)/triage/([0-9TZa-f-]+)", Dashboard.triage_job),
     ("GET", "/api/repos/([0-9a-f]+)/scans/([0-9TZa-f-]+)/packages", Dashboard.scan_packages),
     ("GET", "/api/repos/([0-9a-f]+)/scans/([0-9TZa-f-]+)/licences", Dashboard.scan_licences),
+    ("GET", "/api/repos/([0-9a-f]+)/scans/([0-9TZa-f-]+)/graph", Dashboard.scan_graph),
+    ("GET", "/api/repos/([0-9a-f]+)/scans/([0-9TZa-f-]+)/export", Dashboard.scan_export),
     ("POST", "/api/repos/([0-9a-f]+)/coverage", Dashboard.add_coverage),
     ("GET", "/api/repos/([0-9a-f]+)/coverage", Dashboard.coverage),
     ("GET", "/api/repos/([0-9a-f]+)/coverage/uploads", Dashboard.coverage_uploads),

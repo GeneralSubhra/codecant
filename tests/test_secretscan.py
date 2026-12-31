@@ -3,7 +3,7 @@ import json
 import time
 import unittest
 
-from openaunt.secretscan import SECRET_RULES, find_secrets, redact_secrets
+from openaunt.secretscan import SECRET_RULES, find_secrets, redact_for_model, redact_secrets
 
 
 # Fake secrets are joined at runtime so that no secret-shaped string sits in this file.
@@ -35,6 +35,12 @@ SAMPLES = {
     "openai-api-key": ["sk" + "-" + k + "-" + a1(20) for k in ("proj", "svcacct", "admin")],
     "npm-token": ["np" + "m_" + a(36)],
     "sendgrid-api-key": ["SG" + "." + a(22) + "." + a(43)],
+    "pypi-token": ["pypi-" + "AgEI" + a1(120)],
+    "huggingface-token": ["hf" + "_" + a1(34)],
+    "digitalocean-token": ["do" + kind + "_v1_" + a1(64) for kind in "por"],
+    "shopify-token": ["shp" + kind + "_" + a1(32) for kind in ("at", "ca", "pa", "ss")],
+    "slack-app-token": ["xapp-" + "1-A12345-123456-" + a1(64)],
+    "discord-webhook": ["https://discord.com/api/webhooks/" + "1" * 18 + "/" + a1(68)],
     "private-key": ["-----BEGIN " + k + "PRIVATE" + " KEY-----" for k in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ")],
 }
 SAMPLES["private-key"].append("-----BEGIN PGP " + "PRIVATE" + " KEY BLOCK-----")
@@ -83,11 +89,70 @@ class JsonWebTokenTest(unittest.TestCase):
 
 
 class SecretScanTest(unittest.TestCase):
+    def test_entropy_precision_and_redaction_corpus(self):
+        values = ["w3Pr7Kp9bVm2XhR4At6YdN8qLs5FuJ1C", "07a315d6cdb28190f58aed2c146b739f"]
+        for value in values:
+            for pattern in ['API_KEY="{}"', "service_token: {}", '"clientSecret": "{}"', "DB_PASSWORD='{}'"]:
+                line = pattern.format(value)
+                self.assertEqual(rules(line), ["high-entropy"])
+                self.assertNotIn(value, json.dumps(find_secrets(line)))
+                self.assertNotIn(value, redact_secrets(line))
+                self.assertEqual(rules(line + " # openaunt:allow-secret"), [])
+                self.assertNotIn(value, redact_for_model(line + " # openaunt:allow-secret"))
+        for line in ["checksum=" + values[1], "request_id=" + values[0], "api_key=" + "a1" * 25,
+                     "token=process.env.ACCESS_TOKEN", "password=short123", "secret=" + "0123456789abcdef" * 3]:
+            self.assertEqual(rules(line), [], line)
+        self.assertEqual(rules("token=ghp_" + values[0] + "A123"), ["github-token"])
+
+    def test_outbound_masking_preserves_lines_and_ignores_suppression(self):
+        lines = ['+DB_PASSWORD="private value"', '{"clientSecret": "private value"}', "Authorization: Bearer private_token",
+                 "db = 'postgres://user:private@localhost/app'", "api_key=private", GITHUB + " # openaunt:allow-secret", "safe()"]
+        masked = redact_for_model("\n".join(lines))
+        self.assertNotIn("private", masked)
+        self.assertNotIn(GITHUB, masked)
+        self.assertIn("@localhost/app", masked)
+        self.assertEqual(masked.splitlines()[-1], "safe()")
+        self.assertEqual(len(masked.splitlines()), len(lines))
+
     def test_find_secrets_matches_every_rule(self):
         self.assertEqual(list(SAMPLES), [r["id"] for r in SECRET_RULES])
         for rule, samples in SAMPLES.items():
             for secret in samples:
                 self.assertEqual(rules(f'key = "{secret}";'), [rule])
+
+    def test_registry_and_cloud_token_boundaries(self):
+        for token in ["hf_" + a(33), "hf_" + a(35), "dop_v1_" + "z" * 64, "pypi-AgEI" + a(49)]:
+            self.assertEqual(rules(token), [])
+        for rule in ("pypi-token", "huggingface-token", "digitalocean-token"):
+            token = SAMPLES[rule][0]
+            self.assertEqual(rules("prefix_" + token), [])
+            self.assertEqual(rules(token + " # openaunt:allow-secret"), [])
+            self.assertNotIn(token[5:], json.dumps(find_secrets(token)))
+
+    def test_a_token_behind_an_escape_in_source_code(self):
+        for rule, samples in SAMPLES.items():
+            for secret, escape in ((secret, escape) for secret in samples for escape in ("\\n", "\\r\\n", "\\t")):
+                line = f'x = "a{escape}{secret}{escape}b"'
+                self.assertEqual(rules(line), [rule], line)
+                self.assertNotIn(secret, redact_secrets(line))
+        # Other letters behind a backslash, and the letter without one, are part of a name.
+        for before in ("\\d", "\\w", "/n", "n", "\\n_", "\\nx"):
+            self.assertEqual(rules(before + GITHUB), [], before)
+
+    def test_outbound_masking_of_text_in_text(self):
+        for line in [
+            r'x = "{\"password\": \"private value\"}"', r"x = '{\'api_key\': \'private value\'}'", r'x = "a\npassword=private"', r'x = "{\"client_secret\":\"private \\\" private\", \"b\": 1}"',
+            r'x = "\tDB_PASSWORD = \"private"', r'x = "password: \"private value',
+        ]:
+            self.assertNotIn("private", redact_for_model(line), line)
+        self.assertIn(r', \"user\": \"kept\"}"; kept()', redact_for_model(r'x = "{\"password\": \"private\", \"user\": \"kept\"}"; kept()'))
+
+    def test_masking_of_escapes_takes_linear_time(self):
+        for text in [r"\n" * 300_000, r"\ngh" * 200_000, r'\"' * 300_000, r'password\": \"' * 60_000, r'password=\"' + "\\" * 500_000, r"\npassword" * 60_000]:
+            start = time.perf_counter()
+            find_secrets(text)
+            redact_for_model(text)
+            self.assertLess(time.perf_counter() - start, 3, text[:20])
 
     def test_find_secrets_ignores_look_alikes(self):
         for line in ["x" + GITHUB, "my_" + AWS, AWS + "Z", "gh" + "p_" + a(35), "AI" + "za" + a(34), "np" + "m_" + a(35), "const total = items.length;"]:

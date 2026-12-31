@@ -18,14 +18,17 @@ most MAX_INTRODUCERS of these, with the number of others in `introducedByMore`, 
 them to the package. One of more than MAX_PATH entries has its first ones and the package, and `pathMore` is the number
 left out between these. What each kind of file tells:
 
+npm-shrinkwrap.json follows the same rules as package-lock.json.
+
 file                            direct dependencies                                  what each package needs
 package-lock.json, version 2, 3 the root and the workspaces in it                   yes, and the folders say which version
 package-lock.json, version 1    package.json next to it, or else unknown            yes, and the nesting says which version
+yarn.lock, Classic v1           package.json next to it, or else unknown            no
 poetry.lock                     pyproject.toml next to it, or else unknown          yes, with a constraint on the version
 uv.lock                         the project and the workspace members in it         yes, with the version if there are several
 Pipfile.lock                    Pipfile next to it, or else unknown                 no
-requirements*.txt               of pip-compile and uv: the source that "# via"      yes, in "# via", by name
-                                names, or pyproject.toml next to it
+requirements*.txt and           of pip-compile and uv: the source that "# via"      yes, in "# via", by name
+requirements/*.txt              names, or pyproject.toml next to it
                                 one with a requirement without an exact version     no
                                 and no sign of a tool: a person wrote it, so all of
                                 it is direct, and `relationBasis` says so
@@ -66,12 +69,13 @@ import urllib.parse
 import urllib.request
 from bisect import bisect_right
 from collections import Counter, deque
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
-from itertools import islice
+from itertools import chain, islice
+from io import StringIO
 from typing import Any
 
 from ..cvss import base_score, parse_vector
@@ -80,7 +84,7 @@ from ..dast import CHUNK, REDIRECTS, Response, Transport, _FinalResponse, _Netwo
 from ..dast import _describe as _network_problem
 from . import MEGABYTE, tracked_texts
 from .complexity import ParserError, ParserProcess, clean
-from .docstrings import VENDORED
+from .docstrings import VENDORED, is_test_code
 
 QUERY_URL = "https://api.osv.dev/v1/querybatch"
 ADVISORY_URL = "https://api.osv.dev/v1/vulns/"
@@ -152,7 +156,7 @@ class Package:
     version: str
     line: int
     dev: bool = False
-    # Whether it comes from the public registry, which is what OSV knows about.
+    # Eligible for OSV. Unverified coordinates become eligible only by explicit opt-in.
     public: bool = True
     # Whether this kind of lock file records licences, and the one it records.
     has_licences: bool = False
@@ -170,6 +174,8 @@ class Package:
     licence_source: str | None = None
     # The requirements that its version does not satisfy.
     conflict: dict | None = None
+    # The file gives package coordinates but cannot prove which registry supplied them.
+    unverified: bool = False
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -179,7 +185,8 @@ class Package:
 class LockReader(ParserProcess):
     """Parses each lock file and manifest once, however many functions of a scan need it, all of them within LOCK_SECONDS."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, lookup_unverified: bool = False) -> None:
+        self.lookup_unverified = lookup_unverified
         self.left: float = LOCK_SECONDS
         self.known: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
 
@@ -211,7 +218,7 @@ def _package(ecosystem: str, name: Any, version: Any, line: int, **details: Any)
     """None when no registry can have such a package, because the name or the version is not a valid one."""
     if not isinstance(name, str) or not isinstance(version, str) or len(name) > MAX_NAME or len(version) > MAX_VERSION:
         return None
-    pattern = NPM_NAME if ecosystem == "npm" else PYPI_NAME
+    pattern = PACKAGE_NAMES[ecosystem]
     if not pattern.fullmatch(name) or not VERSION.fullmatch(version):
         return None
     if ecosystem == "PyPI":
@@ -246,7 +253,7 @@ def _checked(packages: list[Package | None], local: int = 0) -> tuple[list[Packa
     """The valid ones, and notes about the others. `local` is the number of entries for folders."""
     known = [p for p in packages if p]
     invalid = len(packages) - len(known)
-    elsewhere = local + sum(not p.public for p in known)
+    elsewhere = local + sum(not p.public and not p.unverified for p in known)
     notes = [f"{invalid} entries without a valid name and exact version were not checked"] if invalid else []
     if elsewhere:
         notes.append(f"{elsewhere} entries are not from the public registry, so their vulnerabilities were not looked up")
@@ -337,6 +344,7 @@ def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
         yield first, COMMENT.sub("", "".join(parts)).strip()
 
 
+NO_LICENCES = "their lock files record no licences, so these were not checked"
 UNPINNED = "requirement(s) not pinned with == were not checked"
 
 
@@ -398,11 +406,68 @@ def _pipfile_lock(text: str) -> tuple[list[Package], list[str]]:
     return _checked(packages)
 
 
+NPM_LOCKS = ("package-lock.json", "npm-shrinkwrap.json")
+NPM_FILES = (*NPM_LOCKS, "yarn.lock", "pnpm-lock.yaml")
+EXTRA_LOCKS = {"Cargo.lock": "crates.io", "go.mod": "Go", "composer.lock": "Packagist", "gradle.lockfile": "Maven", "pnpm-lock.yaml": "npm"}
+PACKAGE_NAMES = {
+    "npm": NPM_NAME, "PyPI": PYPI_NAME,
+    "crates.io": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*"),
+    "Go": re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]+(?:/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)*"),
+    "Packagist": re.compile(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*"),
+    "Maven": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*:[A-Za-z0-9_][A-Za-z0-9_.-]*"),
+}
+
+
+def _yarn_classic(text: str) -> tuple[list[Package], list[str]]:
+    """Read only top-level Classic entries. Never infer a public registry from a missing URL."""
+    if not re.search(r"(?m)^# yarn lockfile v1[ \t]*\r?$", text):
+        return [], ["unsupported yarn.lock format, only Yarn Classic v1 is read"]
+    packages: list[Package | None] = []
+    name = version = resolved = None
+    start = 0
+    for number, raw in enumerate(chain(StringIO(text), ("",)), 1):
+        line = raw.rstrip("\r\n")
+        if line.startswith("#"):
+            continue
+        if not line or not line[0].isspace():
+            if start:
+                public = bool(resolved) and _is_at(resolved, "registry.yarnpkg.com", "registry.npmjs.org")
+                packages.append(_package("npm", name, version, start, public=public))
+            start = 0
+            if not line:
+                continue
+            if len(packages) >= MAX_GRAPH_PACKAGES:
+                known, notes = _checked(packages)
+                return known, [*notes, "Yarn package limit reached, remaining entries were skipped"]
+            start = number
+            name = version = resolved = None
+            selector = line[:-1].partition(", ")[0].strip('"') if line.endswith(":") else ""
+            split = selector.find("@", 1)
+            if split > 0:
+                name = selector[:split]
+                # An npm alias refers to the target, not the local alias.
+                spec = selector[split + 1:]
+                if spec.startswith("npm:"):
+                    name = spec[4:].rpartition("@")[0]
+        elif line.startswith("  version "):
+            version = line[10:].strip().strip('"')
+        elif line.startswith("  resolved "):
+            resolved = line[11:].strip().strip('"')
+    return _checked(packages)
+
+
 def _parser(file: str) -> Callable[[str], tuple[list[Package], list[str]]] | None:
     name = file.rpartition("/")[2]
-    if name.startswith("requirements") and name.endswith(".txt"):
+    if name in EXTRA_LOCKS:
+        from .lockformats import PARSERS
+        return PARSERS[name]
+    if name.endswith(".txt") and (name.startswith("requirements") or (file.endswith(f"requirements/{name}") and REQUIREMENT_FILE.search(file) and "constraint" not in name)):
         return _requirements
-    return {"package-lock.json": _package_lock, "poetry.lock": _toml_lock, "uv.lock": _toml_lock, "Pipfile.lock": _pipfile_lock}.get(name)
+    if name in NPM_LOCKS:
+        return _package_lock
+    if name == "yarn.lock":
+        return _yarn_classic
+    return {"poetry.lock": _toml_lock, "uv.lock": _toml_lock, "Pipfile.lock": _pipfile_lock}.get(name)
 
 
 def _distinct(packages: Iterable[Package]) -> list[Package]:
@@ -422,7 +487,7 @@ def _distinct(packages: Iterable[Package]) -> list[Package]:
 Requirement = list
 NPM_NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
 # The files next to a lock file that name its direct dependencies, for the kinds of lock file that do not.
-MANIFESTS = {"package-lock.json": "package.json", "poetry.lock": "pyproject.toml", "Pipfile.lock": "Pipfile"}
+MANIFESTS = {**dict.fromkeys(NPM_FILES, "package.json"), "poetry.lock": "pyproject.toml", "Pipfile.lock": "Pipfile"}
 # In place of the number of a package: a folder of the project itself.
 LINK = -1
 
@@ -811,10 +876,12 @@ def _graph(file: str, text: str, packages: list[Package], parser: LockReader) ->
 def _new_graph(file: str, text: str, packages: list[Package], parser: LockReader) -> _Graph:
     graph, name = _Graph(), file.rpartition("/")[2]
     try:
-        if name == "package-lock.json":
+        if name in NPM_LOCKS:
             _npm_graph(graph, text)
-        elif name == "Pipfile.lock":
+        elif name in ("Pipfile.lock", "yarn.lock", "pnpm-lock.yaml"):
             _flat_graph(graph, packages)
+        elif name in EXTRA_LOCKS:
+            return graph
         elif name.endswith(".lock"):
             found = parser.run(_toml_needs, text)
             if not found:
@@ -989,6 +1056,90 @@ def _read_manifests(root: str, graphs: dict[str, _Graph], parser: LockReader) ->
     return skipped
 
 
+NO_LOCK = "dependencies were not checked: no lock file"
+# Of each manifest the ecosystem of the lock files that answer for it, "" when none is read, and what shows that it names dependencies.
+UNLOCKED = {
+    "package.json": ("npm", lambda text: bool(_npm_names(json.loads(text), ("dependencies", "devDependencies", "optionalDependencies")))),
+    "setup.py": ("PyPI", re.compile(r"\binstall_requires\b").search),
+    "setup.cfg": ("PyPI", re.compile(r"^install_requires\s*=", re.MULTILINE).search),
+    "pyproject.toml": ("PyPI", None),
+    "Pipfile": ("PyPI", None),
+    "Cargo.toml": ("crates.io", re.compile(r"^\s*\[(?:[^\]\n]*\.)?(?:dev-|build-)?dependencies[.\]]", re.MULTILINE).search),
+    "composer.json": ("Packagist", lambda text: any("/" in name for name in _npm_names(json.loads(text), ("require", "require-dev")))),
+    **dict.fromkeys(("build.gradle", "build.gradle.kts"), ("Maven", re.compile(r"""^\s*(?:\w*[iI]mplementation|\w*[aA]pi|\w*[cC]ompile(?:Only)?|\w*[rR]untime(?:Only)?|classpath|kapt|ksp|annotationProcessor)\b\s*\(?\s*["'\w]""", re.MULTILINE).search)),
+    "pom.xml": ("", re.compile(r"<dependency>").search),
+    "Gemfile": ("", re.compile(r"^\s*gem\b", re.MULTILINE).search),
+    ".csproj": ("", re.compile(r"<PackageReference\b").search),
+}
+# What in the folder of a lock file says that it is also about folders below.
+# ponytail: not whether a folder is one of the members. A project of its own below a workspace leaves no note until someone reads the patterns.
+WORKSPACES = {
+    "package.json": ("npm", re.compile(r'"workspaces"\s*:')),
+    "pnpm-workspace.yaml": ("npm", re.compile("")),
+    "Cargo.toml": ("crates.io", re.compile(r"^\s*\[workspace\b", re.MULTILINE)),
+    "pyproject.toml": ("PyPI", re.compile(r"^\s*\[tool\.uv\.workspace\b", re.MULTILINE)),
+    **dict.fromkeys(("settings.gradle", "settings.gradle.kts"), ("Maven", re.compile(""))),
+}
+
+
+def _kind_of_manifest(file: str) -> str | None:
+    """The key in UNLOCKED of a file, or its ending when it is one of requirements that no parser takes."""
+    name = file.rpartition("/")[2]
+    if name in UNLOCKED:
+        return name
+    if name.endswith(".csproj"):
+        return ".csproj"
+    return f".{name.rpartition('.')[2]}" if REQUIREMENT_FILE.search(file) and "constraint" not in name and _parser(file) is None else None
+
+
+def names_dependencies(file: str) -> bool:
+    """Whether a file is a lock file, or a manifest that is not of a test, an example or a package in the repository."""
+    return _parser(file) is not None or (_kind_of_manifest(file) is not None and not VENDORED.search(file) and not is_test_code(file))
+
+
+def without_lock(root: str, files: Mapping[str, Collection], skipped: list[dict], parser: LockReader) -> list[dict]:
+    """A note for each manifest with dependencies that no lock file answers for. `files` has the packages of each lock file, and `skipped` what is noted already."""
+    # A lock file that was not read whole has a note of its own. One that names nothing does not answer for a manifest that does.
+    noted = {item["path"] for item in skipped if _parser(item["path"]) and (item["path"] not in files or item["reason"][0].isdigit())}
+    locks: set[tuple[str, str]] = set()
+    for file in {*noted, *(file for file, packages in files.items() if packages)}:
+        folder, _, name = file.rpartition("/")
+        ecosystem = EXTRA_LOCKS.get(name, "npm" if name in NPM_FILES else "PyPI")
+        locks |= {(ecosystem, folder), *([(ecosystem, folder.rpartition("/")[0])] if folder.rpartition("/")[2] == "requirements" else [])}
+    named, shared = [], set()
+    for file, reason, text in tracked_texts(root, lambda name: _kind_of_manifest(name) is not None or name.rpartition("/")[2] in WORKSPACES):
+        folder, _, name = file.rpartition("/")
+        if VENDORED.search(file) or is_test_code(file):
+            continue
+        if name in WORKSPACES and WORKSPACES[name][1].search(text):
+            shared.add((WORKSPACES[name][0], folder))
+        kind = _kind_of_manifest(file)
+        if not kind:
+            continue
+        try:
+            has_some = reason or _names_some(file, kind, text, parser)
+        except Exception as err:
+            has_some = reason = str(err) if isinstance(err, ParserError) else "malformed"
+        if has_some:
+            # The file that a .in file is compiled to is next to it. Nothing answers for a .txt file but itself.
+            named.append((file, folder, UNLOCKED[kind][0] if kind in UNLOCKED else "PyPI" if kind == ".in" else "", reason or NO_LOCK))
+    notes = []
+    for file, folder, ecosystem, reason in named:
+        above = [folder[:at] for at, letter in enumerate(folder) if letter == "/"] + ([""] if folder else [])
+        if (ecosystem, folder) not in locks and not any((ecosystem, place) in locks & shared for place in above):
+            notes.append({"path": file, "reason": reason})
+    return notes
+
+
+def _names_some(file: str, kind: str, text: str, parser: LockReader) -> bool:
+    if kind not in UNLOCKED:
+        return any(line and not line.startswith("-") for _, line in _logical_lines(text))
+    if test := UNLOCKED[kind][1]:
+        return bool(test(text))
+    manifest = _read_manifest(file, text, parser)
+    return bool(manifest["listed"] or manifest["inTables"] or manifest["needs"])
+
+
 def _mark(lock: str, graph: _Graph, claim: str | None, requirements: list[Requirement], is_complete: bool) -> None:
     names = {requirement[0] for requirement in requirements}
     if graph.claims is not None:
@@ -1139,6 +1290,20 @@ def _fetch(url: str, body: bytes | None = None) -> bytes:
 
 
 @dataclass(frozen=True, slots=True)
+class Source:
+    """What a `fetch` asks and how much one scan may ask of it. One without a `source` asks OSV.dev."""
+
+    name: str
+    batches: int
+    lookups: int
+
+
+def source_of(fetch: Callable) -> Source:
+    source = getattr(fetch, "source", None)
+    return source if isinstance(source, Source) else Source("OSV.dev", MAX_BATCHES, MAX_LOOKUPS)
+
+
+@dataclass(frozen=True, slots=True)
 class _Advisory:
     summary: str
     rating: str
@@ -1180,7 +1345,8 @@ def _ask_again(batch: list[tuple], fetch: Callable, found: dict[tuple, list[str]
         try:
             following += _ask(part, fetch, found)
         except Exception as err:
-            errors.append(f"OSV.dev did not say which of {len(part)} package versions are vulnerable: {_describe(err)}")
+            name = source_of(fetch).name
+            errors.append(f"{name[0].upper()}{name[1:]} did not say which of {len(part)} package versions are vulnerable: {_describe(err)}")
     return following
 
 
@@ -1233,14 +1399,15 @@ def _preference(advisory_id: str) -> tuple:
 
 def _look_up(keys: list[tuple[str, str, str]], fetch: Callable) -> tuple[dict[tuple, list[str]], dict[str, _Advisory], list[str], list[str]]:
     """The advisory ids of each package version, the advisories by id, what was left out and what failed."""
+    source = source_of(fetch)
     found: dict[tuple, list[str]] = {}
     left_out, errors = [], []
     pending = [(key, None) for key in keys]
-    for _ in range(MAX_BATCHES):
+    for _ in range(source.batches):
         if pending:
             pending = pending[MAX_QUERIES:] + _ask_again(pending[:MAX_QUERIES], fetch, found, errors)
     if pending:
-        left_out.append(f"{len(pending)} package versions were not fully looked up, because the limit is {MAX_BATCHES} requests of {MAX_QUERIES}")
+        left_out.append(f"{len(pending)} package versions were not fully looked up, because the limit is {source.batches} requests of {MAX_QUERIES}")
 
     # The answers above have ids only, so aliases show up during the lookups. The ids that turn out to be an alias
     # of a record already read go last, so that the limit covers as many different problems as possible.
@@ -1253,7 +1420,7 @@ def _look_up(keys: list[tuple[str, str, str]], fetch: Callable) -> tuple[dict[tu
         for advisory_id in ids:
             if advisory_id in advisories or advisory_id in failed or (advisory_id in aliases and not with_aliases):
                 continue
-            if len(advisories) + len(failed) >= MAX_LOOKUPS or in_a_row >= MAX_FAILURES:
+            if len(advisories) + len(failed) >= source.lookups or in_a_row >= MAX_FAILURES:
                 break
             try:
                 advisories[advisory_id] = _advisory(json.loads(fetch(ADVISORY_URL + advisory_id)))
@@ -1265,9 +1432,9 @@ def _look_up(keys: list[tuple[str, str, str]], fetch: Callable) -> tuple[dict[tu
     unread = len(ids) - len(advisories) - len(failed)
     if failed:
         rest = f", and {unread} more were not tried" if in_a_row >= MAX_FAILURES and unread else ""
-        errors.append(f"The details of {len(failed)} of {len(ids)} advisories could not be read from OSV.dev{rest}: {next(iter(failed.values()))}")
+        errors.append(f"The details of {len(failed)} of {len(ids)} advisories could not be read from {source.name}{rest}: {next(iter(failed.values()))}")
     if unread and in_a_row < MAX_FAILURES:
-        left_out.append(f"{unread} of {len(ids)} advisories were not looked up, because the limit is {MAX_LOOKUPS}")
+        left_out.append(f"{unread} of {len(ids)} advisories were not looked up, because the limit is {source.lookups}")
     return found, advisories, left_out, errors
 
 
@@ -2958,7 +3125,7 @@ def resolve_with_index(
     notes += [{"path": "Python dependencies", "reason": f"the licences of {len(names)} package version(s) were not read, because {problem}{_some(names)}"} for problem, names in unread.items()]
     if repository.other_index:
         notes += not_judged(included, graphs)
-    kept = [note for note in skipped if note["path"] not in repository.wanted or not note["reason"].endswith(UNPINNED)]
+    kept = [note for note in skipped if note["path"] not in repository.wanted or not note["reason"].endswith((UNPINNED, NO_LOCK))]
     return files, kept + [note for note in repository.skipped if note not in kept] + notes
 
 
@@ -2975,6 +3142,16 @@ def _with_licence(package: Package, repository: _Repository, index: PackageIndex
 def _parse(file: str, text: str, parser: LockReader) -> tuple[list[Package], list[str]]:
     def parsed() -> tuple[list[Package], list[str]]:
         function = _parser(file)
+        name = file.rpartition("/")[2]
+        if name in EXTRA_LOCKS or (name == "yarn.lock" and re.search(r"(?m)^__metadata:", text)):
+            from .lockformats import yarn_modern
+            rows, notes = parser.run(yarn_modern if name == "yarn.lock" else function, text)
+            packages = [Package(*row) for row in rows]
+            if parser.lookup_unverified:
+                packages = [replace(p, public=True) if p.unverified else p for p in packages]
+            elif count := sum(p.unverified for p in packages):
+                notes.append(f"{count} package(s) with unverified registry origin kept offline")
+            return packages, notes
         if function is not _toml_lock:
             return function(text)
         packages, notes = parser.run(function, text)
@@ -2998,8 +3175,8 @@ def scan_dependencies(
     With an `index`, also in the requirements that it resolves: see the top of this file, also for what this sends to it.
     The functions of one scan share a `reader`, so that each file is parsed once.
 
-    Unless `offline`, sends the names and versions of the packages to OSV.dev, except of those which their lock file
-    says are not from the public npm registry or PyPI. Before that, `on_lookup` gets the number of packages.
+    Unless `offline`, sends registry package names and versions to OSV.dev. A reader can opt in to including
+    unverified origins. Before that, `on_lookup` gets the number of packages.
     After a lookup the result also has a "summary", see _summary(). With an `index` it has "pythonResolution" about the indirect Python packages, see _numbers(), also when `offline`. With "errors", more packages may be vulnerable than it says.
     The summary does not count what is in the `excluded` files. Their findings are for the caller to leave out.
     """
@@ -3019,7 +3196,7 @@ def scan_dependencies(
                 except Exception:
                     notes = ["malformed"]
             skipped += [{"path": file, "reason": note} for note in notes]
-        skipped += _read_manifests(root, graphs, parser)
+        skipped += without_lock(root, files, skipped, parser) + _read_manifests(root, graphs, parser)
         for file, graph in graphs.items():
             files[file] = _related(files[file], graph)
             if graph.problem:
@@ -3035,12 +3212,12 @@ def scan_dependencies(
     if offline:
         skipped.append({"path": "OSV.dev", "reason": "offline, so known vulnerabilities were not looked up"})
     elif keys:
-        on_lookup(min(len(keys), MAX_BATCHES * MAX_QUERIES))
+        on_lookup(min(len(keys), source_of(fetch).batches * MAX_QUERIES))
         found, advisories, left_out, errors = _look_up(keys, fetch)
         skipped += [{"path": "OSV.dev", "reason": reason} for reason in left_out]
     # Those of Python packages need the metadata of each package.
     if not index and any(package.ecosystem == "PyPI" for package_list in files.values() for package in package_list):
-        skipped.append({"path": "Python dependencies", "reason": "their lock files record no licences, so these were not checked"})
+        skipped.append({"path": "Python dependencies", "reason": NO_LICENCES})
 
     severities: dict[tuple, set[str | None]] = {}
     relations: dict[tuple, set[str]] = {}

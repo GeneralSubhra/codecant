@@ -1,14 +1,17 @@
 import base64
 import hashlib
 import json
+import math
 import re
+from collections import Counter
 
 from . import legacy
 
 
 def _token(body: str) -> re.Pattern:
     # A token must not be a slice of a longer identifier-like run. Every body is one character class, so no pattern backtracks badly.
-    return re.compile(f"(?<![A-Za-z0-9_-])(?:{body})(?![A-Za-z0-9_-])")
+    # In source code the letter of a line end or a tab that is written as an escape can be in front of it.
+    return re.compile(rf"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))(?:{body})(?![A-Za-z0-9_-])")
 
 
 SECRET_RULES = [
@@ -27,6 +30,12 @@ SECRET_RULES = [
     {"id": "openai-api-key", "name": "OpenAI API key", "pattern": _token(r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}")},
     {"id": "npm-token", "name": "npm token", "pattern": _token(r"npm_[A-Za-z0-9]{36}")},
     {"id": "sendgrid-api-key", "name": "SendGrid API key", "pattern": _token(r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}")},
+    {"id": "pypi-token", "name": "PyPI API token", "pattern": _token(r"pypi-AgEI[A-Za-z0-9_-]{50,}")},
+    {"id": "huggingface-token", "name": "Hugging Face access token", "pattern": _token(r"hf_[A-Za-z0-9]{34}")},
+    {"id": "digitalocean-token", "name": "DigitalOcean token", "pattern": _token(r"do[por]_v1_[a-f0-9]{64}")},
+    {"id": "shopify-token", "name": "Shopify token", "pattern": _token(r"shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}")},
+    {"id": "slack-app-token", "name": "Slack app token", "pattern": _token(r"xapp-[0-9]+-[A-Z0-9]+-[0-9]+-[a-fA-F0-9]{32,}")},
+    {"id": "discord-webhook", "name": "Discord webhook URL", "pattern": _token(r"https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{15,22}/[A-Za-z0-9_-]{50,}")},
     # Not wrapped in _token(): the header starts and ends with dashes. The PGP alternative is itself a
     # header, so the scan would report this line without the marker.
     {"id": "private-key", "name": "Private key", "pattern": re.compile(r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----")},  # openaunt:allow-secret
@@ -63,7 +72,7 @@ NEXT_PART = re.compile(r"""\s*[+.,&\\]?\s*[A-Za-z]{0,2}("{3}|'{3}|["'`])""")
 # The shortest signature of a registered algorithm, HS256, has 43 characters.
 MIN_SIGNATURE = 43
 # What says the kind of a key, in front of the part that is random in a real one.
-KEY_PREFIX = re.compile(r"AKIA|ASIA|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|https://hooks\.slack\.com/services/|[sr]k_live_|AIza|sk-ant-(?:[a-z]+[0-9]+-)?|sk-(?:proj|svcacct|admin)-|npm_|SG\.")
+KEY_PREFIX = re.compile(r"AKIA|ASIA|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|https://hooks\.slack\.com/services/|[sr]k_live_|AIza|sk-ant-(?:[a-z]+[0-9]+-)?|sk-(?:proj|svcacct|admin)-|npm_|SG\.|pypi-AgEI|hf_|do[por]_v1_|shp(?:at|ca|pa|ss)_|xapp-[0-9]+-[A-Z0-9]+-[0-9]+-|https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/")
 # The name that a value is given to, at the end of what is before the value: `name = "`, `name: str = "`, `"name": "`, `name=`.
 GIVEN_TO = re.compile(r"""([A-Za-z_$][\w$-]*)["'`]?\]?\s*(?::\s*[\w.\[\]| ]+)?(?:=>|[=:])\s*(?:[A-Za-z]{0,2}["'`][^"'`]*)?\Z""")
 MAX_BEFORE = 300
@@ -102,7 +111,13 @@ def _fingerprint(rule: str, match: str) -> str:
 
 def find_secrets(line: str) -> list[dict]:
     """The secrets in one line of text, in order of position, redacted."""
-    found = [(match.start(), {"rule": rule["id"], "name": rule["name"], "redacted": _redact(rule["id"], match[0]), "fingerprint": _fingerprint(rule["id"], match[0])}) for rule, match in _matches(line)]
+    matches = _matches(line)
+    found = [(match.start(), {"rule": rule["id"], "name": rule["name"], "redacted": _redact(rule["id"], match[0]), "fingerprint": _fingerprint(rule["id"], match[0])}) for rule, match in matches]
+    if not is_allowed(line):
+        for candidate in ENTROPY_ASSIGNMENT.finditer(_head(line)):
+            if _random_literal(candidate[2]) and not any(m.start() < candidate.end(2) and m.end() > candidate.start(2) for _, m in matches):
+                found.append((candidate.start(2), {"rule": "high-entropy", "name": "Possible high-entropy credential",
+                                                   "redacted": "[redacted]", "fingerprint": _fingerprint("high-entropy", candidate[2])}))
     return [secret for _, secret in sorted(found, key=lambda f: f[0])]
 
 
@@ -111,11 +126,15 @@ def is_allowed(line: str) -> bool:
     return any(marker in line for marker in ALLOW_MARKERS)
 
 
+def _head(line: str) -> str:
+    # The first 10,000 UTF-16 units, which is what JavaScript counts.
+    return line[:10_000].encode("utf-16-le", "surrogatepass")[:20_000].decode("utf-16-le", "replace")
+
+
 def _matches(line: str) -> list[tuple[dict, re.Match]]:
     if is_allowed(line):
         return []
-    # The first 10,000 UTF-16 units, which is what JavaScript counts.
-    head = line[:10_000].encode("utf-16-le", "surrogatepass")[:20_000].decode("utf-16-le", "replace")
+    head = _head(line)
     return [(rule, match) for rule in SECRET_RULES for match in rule["pattern"].finditer(head) if not _is_placeholder(rule["id"], match[0])]
 
 
@@ -232,8 +251,61 @@ LOOSE_RULES = sorted(
 )
 
 
-def redact_secrets(text: str) -> str:
+def mask_key_blocks(text: str) -> str:
+    """Keep original line numbers when selecting a window of a file."""
+    return LOOSE_RULES[0][1].sub(lambda match: "[private key redacted]" + "\n" * match[0].count("\n"), text)
+
+
+ENTROPY_ASSIGNMENT = re.compile(
+    r"""(?i)(\b(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|api[_-]?key|token|secret|access[_-]?token|client[_-]?secret|secret[_-]?key|auth[_-]?token)["']?[ \t]*+[:=][ \t]*+["'`]?)([A-Za-z0-9+/=_~-]{24,256}+)(?=["'`\s,;)}\]]|$)""",
+    re.ASCII,
+)
+
+
+def _random_literal(value: str) -> bool:
+    """A conservative Shannon entropy threshold for hex and mixed-alphabet credentials."""
+    if PLACEHOLDER.search(value) or not re.search(r"[0-9]", value) or not re.search(r"[a-zA-Z]", value):
+        return False
+    if value in (value * 2)[1:-1]:
+        return False
+    counts = Counter(value)
+    entropy = math.log2(len(value)) - sum(n * math.log2(n) for n in counts.values()) / len(value)
+    return entropy >= (3.5 if len(value) >= 32 and re.fullmatch(r"[a-fA-F0-9]+", value) else 4.2)
+
+
+def redact_secrets(text: str, *, keep_lines: bool = False) -> str:
     """`text` with every secret in it redacted. For text the model wrote, which can quote the diff."""
     for rule, pattern in LOOSE_RULES:
-        text = pattern.sub(lambda match: _redact(rule, match[0]), text)
-    return text
+        if keep_lines and rule == "private-key":
+            text = mask_key_blocks(text)
+        else:
+            text = pattern.sub(lambda match: _redact(rule, match[0]), text)
+    return ENTROPY_ASSIGNMENT.sub(lambda m: m[1] + "[redacted]" if _random_literal(m[2]) else m[0], text)
+
+
+# Outbound masking is more conservative than reporting a verified token shape.
+# Keep these substitutions on one line, including in numbered files and diffs.
+MODEL_USERINFO = re.compile(r"""(://)[^\s/?#@"'`]+@""")
+MODEL_AUTH = re.compile(r"(?i)(\b(?:basic|bearer)[ \t]++)[a-z0-9._~+/=-]{8,}")
+# Also in a text within a text, as in "{\"password\": \"...\"}". There three backslashes are in front of a quote that belongs to the value.
+MODEL_ASSIGNMENT = re.compile(
+    r"""(?i)((?:\b|(?<=\\[nrt]))(?:[\w-]{0,60}[_-])?(?:password|passwd|passphrase|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|auth[_-]?token)(?:\\?["'])?[ \t]*+[:=][ \t]*+)"""
+    r"""(\[redacted\]|\\"(?:\\{3}[^\r\n]|\\[^"\r\n]|[^"\\\r\n])*+(?:\\")?|\\'(?:\\{3}[^\r\n]|\\[^'\r\n]|[^'\\\r\n])*+(?:\\')?|"(?:\\[^\r\n]|[^"\\\r\n])*+"?|'(?:\\[^\r\n]|[^'\\\r\n])*+'?|`[^`\r\n]*+`?|[^\s,;)}\]]+)"""
+)
+
+
+def redact_for_model(text: str) -> str:
+    """Mask known formats and common inline credentials even on allow-listed lines."""
+    text = redact_secrets(text, keep_lines=True)
+    text = MODEL_USERINFO.sub(r"\1[redacted]@", text)
+    text = MODEL_AUTH.sub(r"\1[redacted]", text)
+    return MODEL_ASSIGNMENT.sub(r"\1[redacted]", text)
+
+
+def model_messages(messages: list[dict]) -> list[dict]:
+    """Mask repository text without changing provider-owned assistant messages or tool identifiers."""
+    return [
+        {**message, "content": redact_for_model(message["content"])}
+        if message.get("role") in ("user", "tool", "system") and isinstance(message.get("content"), str) else message
+        for message in messages
+    ]

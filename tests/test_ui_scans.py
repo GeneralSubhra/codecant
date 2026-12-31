@@ -299,8 +299,8 @@ class ReportTest(ScanTestCase):
         self.assertEqual((entries["licence"]["open"], entries["licence"]["dismissed"], entries["licence"]["extra"]), (0, 1, {"packages": 4}))
         self.assertEqual(entries["crypto"]["extra"], {"byRating": {"fix-now": 1, "plan-migration": 0, "not-assessed": 0, "no-issue": 0}, "callSites": 1})
         self.assertEqual([entries[kind]["extra"] for kind in ("secrets", "sast", "iac", "ai")], [{}] * 4)
-        # Secrets, static analysis, infrastructure, two packages, cryptography and one of the model; four of quality and the other one.
-        self.assertEqual(report["totals"], {"security": 7, "quality": 6})
+        # Secrets, static analysis, infrastructure, two packages, the supply chain, cryptography and one of the model; four of quality and the other one.
+        self.assertEqual(report["totals"], {"security": 8, "quality": 6})
         scan = report["scan"]
         self.assertEqual([scan[key] for key in ("runId", "status", "commit", "startedAt", "finishedAt", "files", "errors")], [run["id"], "done", run["commit"], run["startedAt"], run["finishedAt"], 6, {}])
         self.assertEqual((scan["reviewed"]["files"], scan["lines"] > 90, scan["options"]), (5, True, run["options"]))
@@ -572,7 +572,7 @@ class InventoryTest(ScanTestCase):
     def test_the_endpoints_need_the_token_and_change_nothing(self):
         d, one = self.d, self.one
         scan = f"repos/{one['id']}/scans/{self.first['id']}"
-        targets = [*(f"{scan}/{name}" for name in ("report", "findings", "packages", "licences")), "sbom/summary", "sbom/components", "sbom/components/npm/lodash", "sbom/repos", f"sbom/repos/{one['id']}", "sbom/search?package=x", "sbom/malware", "sbom/advisories?date=2026-12-01", f"sbom/export?repo={one['id']}", "cbom/summary", "cbom/assets", "cbom/assets/MD5", "cbom/repos", f"cbom/export?repo={one['id']}"]
+        targets = [*(f"{scan}/{name}" for name in ("report", "findings", "packages", "licences", "graph", "export?format=json")), "sbom/summary", "sbom/components", "sbom/components/npm/lodash", "sbom/repos", f"sbom/repos/{one['id']}", "sbom/search?package=x", "sbom/malware", "sbom/advisories?date=2026-12-01", f"sbom/export?repo={one['id']}", "cbom/summary", "cbom/assets", "cbom/assets/MD5", "cbom/repos", f"cbom/export?repo={one['id']}"]
         # Those about a triage are in test_ui_triage.py.
         self.assertEqual(len(targets), sum(bool(re.search("/scans/(?!.*/triage)|/api/[sc]bom/", pattern)) for _, pattern, _ in ui_server.ROUTES))
 

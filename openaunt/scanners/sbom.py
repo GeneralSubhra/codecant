@@ -13,7 +13,7 @@ from .. import __version__
 from ..secretscan import redact_secrets
 from . import tracked_texts
 from .complexity import ParserError
-from .dependencies import COPYLEFT, INDEX_OPTION, MAX_LOCK_BYTES, LockReader, Package, PackageIndex, _distinct, _fetch, _Graph, _graph, _groups, _is_npm, _is_permissive, _is_public_source, _is_pypi, _logical_lines, _look_up, _parse, _parser, _preference, _pypi_name, _read_manifests, _related, _relation_fields, _vulnerability, not_judged, resolve_with_index
+from .dependencies import COPYLEFT, INDEX_OPTION, MAX_LOCK_BYTES, NPM_LOCKS, LockReader, Node, Package, PackageIndex, _distinct, _fetch, _Graph, _graph, _groups, _is_npm, _is_permissive, _is_public_source, _is_pypi, _logical_lines, _look_up, _parse, _parser, _preference, _pypi_name, _read_manifests, _related, _relation_fields, _vulnerability, not_judged, resolve_with_index, without_lock
 from .docstrings import VENDORED, Budget, limited
 from .sast import TOO_MUCH_WORK, TooManySteps, visible
 
@@ -180,8 +180,11 @@ def _sources(file: str, text: str, packages: list[Package], parser: LockReader) 
     elsewhere = [package for package in packages if not package.public]
     budget = Budget()
     try:
-        if name == "package-lock.json":
+        if name in NPM_LOCKS:
             found = _npm_sources(text, budget)
+        elif name in ("yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "composer.lock", "go.mod", "gradle.lockfile"):
+            # Do not export private tarball URLs or their credentials.
+            return {}
         elif name == "Pipfile.lock":
             found = _pipfile_sources(text, budget) if elsewhere else []
         elif name.endswith(".lock"):
@@ -205,11 +208,15 @@ def _sources(file: str, text: str, packages: list[Package], parser: LockReader) 
 
 
 def _purl(package: Package, qualifier: str | None) -> str | None:
-    """https://github.com/package-url/purl-spec. None for a package of unknown origin: without a qualifier it would be that of the public registry."""
-    if not package.public and not qualifier:
+    """Use ecosystem coordinates for unverified entries, with registryUnverified on the component.
+
+    A known non-registry source needs a qualifier to distinguish it from the public package.
+    """
+    if not package.public and not package.unverified and not qualifier:
         return None
-    kind = "npm" if package.ecosystem == "npm" else "pypi"
-    return f"pkg:{kind}/{quote(package.name, safe='/')}@{quote(package.version, safe='')}".removesuffix("@") + ("" if package.public else f"?{qualifier}")
+    kind = {"npm": "npm", "PyPI": "pypi", "crates.io": "cargo", "Go": "golang", "Maven": "maven", "Packagist": "composer"}[package.ecosystem]
+    name = package.name.replace(":", "/") if kind == "maven" else package.name
+    return f"pkg:{kind}/{quote(name, safe='/')}@{quote(package.version, safe='')}".removesuffix("@") + ("" if not qualifier else f"?{qualifier}")
 
 
 def _licence_class(licence: str | None) -> str:
@@ -222,7 +229,7 @@ def _licence_class(licence: str | None) -> str:
 def _component(file: str, package: Package, sources: Sources) -> dict:
     licence = (package.licence or "").strip() or None
     # A private registry counts as "other", because its packages are not the public ones of the same name.
-    source, qualifier = ("registry", None) if package.public else sources.get((package.name, package.version), ("other", None))
+    source, qualifier = ("registry", None) if package.public and not package.unverified else sources.get((package.name, package.version), ("other", None))
     return {
         "name": package.name,
         "version": package.version,
@@ -235,6 +242,7 @@ def _component(file: str, package: Package, sources: Sources) -> dict:
         **_relation_fields(package),
         "direct": DIRECT[package.relation],
         "source": source,
+        **({"registryUnverified": True} if package.unverified else {}),
         "file": file,
         "line": package.line,
         "vulnerabilities": [],
@@ -264,6 +272,36 @@ def _read_locks(root: str, parser: LockReader, skipped: list[dict]) -> Iterator[
             except Exception:
                 notes = ["malformed"]
         skipped += [{"path": file, "reason": note} for note in notes]
+
+
+def _needs(graph: _Graph) -> dict[Node, set[Node]]:
+    """What each package needs directly, of those for which the lock file tells. One that is not here needs nobody knows what."""
+    # ponytail: a requirement that the graph could not settle is dropped where it is read, so the document never says that a set is complete.
+    # The graph would have to keep those to say so. And a lock file in which no package needs another passes for one that does not tell.
+    if graph.problem or not graph.edges:
+        return {}
+    used = set(graph.direct or ()).union(*graph.needs)
+    of_extras = set(graph.extras.values())
+    found: dict[Node, set[Node]] = {}
+    for number, needs in enumerate(graph.needs):
+        # What is only for an extra that nobody asks for, and a folder of the project or a package that the file does not explain.
+        if (number in of_extras and number not in used and graph.direct is not None) or (number in graph.unsure and not needs):
+            continue
+        # A package can be at several places in the graph, and with an extra it needs itself.
+        found.setdefault(graph.nodes[number], set()).update(graph.nodes[need] for need in needs)
+    return {node: needs - {node} for node, needs in found.items()}
+
+
+def _add_needs(pairs: list[tuple[Package, dict]], graph: _Graph) -> None:
+    """Adds `dependsOn`, the references of what a component needs, where the lock file tells, and in `dependsOnMissing` how many of these are not listed."""
+    known = _needs(graph)
+    references = {(package.name, package.version, package.public): _reference(component) for package, component in pairs}
+    for package, component in pairs:
+        needs = known.get((package.name, package.version, package.public))
+        if needs is not None:
+            component["dependsOn"] = sorted({references[node] for node in needs if node in references})
+            if missing := sum(node not in references for node in needs):
+                component["dependsOnMissing"] = missing
 
 
 def _vulnerabilities(file: str, package: Package, found: dict, advisories: dict) -> list[dict]:
@@ -300,7 +338,7 @@ def build_sbom(root: str, offline: bool = True, transport: Callable[[str, bytes 
     with reader or LockReader() as parser:
         locks = list(_read_locks(root, parser, skipped))
         graphs = {file: graph for file, _, _, graph in locks}
-        skipped += _read_manifests(root, graphs, parser)
+        skipped += without_lock(root, {file: packages for file, packages, _, _ in locks}, skipped, parser) + _read_manifests(root, graphs, parser)
         files = {file: _related(packages, graph) for file, packages, _, graph in locks}
         skipped += [{"path": file, "reason": graph.problem} for file, graph in graphs.items() if graph.problem]
         if index:
@@ -309,7 +347,10 @@ def build_sbom(root: str, offline: bool = True, transport: Callable[[str, bytes 
             skipped += not_judged(files, graphs)
     origins = {file: sources for file, _, sources, _ in locks}
     for file, packages in files.items():
-        pairs += [(package, _component(file, package, origins.get(file, {}))) for package in packages]
+        listed = [(package, _component(file, package, origins.get(file, {}))) for package in packages]
+        if file in graphs:
+            _add_needs(listed, graphs[file])
+        pairs += listed
 
     keys = sorted({package.key for package, _ in pairs if package.public and package.version})
     if offline:
@@ -345,6 +386,8 @@ def summarise_sbom(components: list[dict]) -> dict:
 CYCLONEDX_SEVERITY = {"critical": "critical", "major": "high", "minor": "medium"}
 SEVERITIES = list(CYCLONEDX_SEVERITY)
 OSV_PAGE = "https://osv.dev/vulnerability/"
+# No component has it: theirs begin with pkg: or the name of an ecosystem.
+REPOSITORY = "openaunt:repository"
 
 
 def bom(spec_version: str, name: str, version: str | None, serial_number: str | None, timestamp: str | None, components: list[dict]) -> dict:
@@ -377,6 +420,8 @@ def _cyclonedx_component(reference: str, same: list[dict]) -> dict:
     licences = [{"expression": name} if is_expression else {"license": {"name": name}} for name in names]
     resolved = component.get("resolved") if all("resolved" in c for c in same) else None
     properties = [{"name": f"openaunt:resolved:{key}", "value": str(value)} for key, value in (resolved or {}).items()]
+    if any(c.get("registryUnverified") for c in same):
+        properties.append({"name": "openaunt:registryUnverified", "value": "true"})
     if conflict := next((c["conflict"] for c in same if "conflict" in c), None):
         more = f", and {conflict['more']} more" if conflict["more"] else ""
         properties.append({"name": "openaunt:conflict", "value": f"{conflict['why']}: " + ", ".join(f"{r['requirement']} ({r['by']})" for r in conflict["requirements"]) + more})
@@ -417,6 +462,30 @@ def _cyclonedx_vulnerability(reference: str, vulnerability: dict) -> dict:
     }
 
 
+def _dependencies(distinct: dict[str, list[dict]]) -> dict:
+    """The `dependencies` of a document, and its `compositions`, which say of each package that the graph can lack something.
+
+    A package without an entry in `dependencies` is one whose lock file does not tell. That is not the same as an empty entry, which says that it needs nothing.
+    """
+    graph, lacking = {}, set()
+    for reference, same in distinct.items():
+        told = [c for c in same if "dependsOn" in c]
+        needs = {need for c in told for need in c["dependsOn"]}
+        if told:
+            graph[reference] = sorted(needs & distinct.keys())
+        if told and (len(told) < len(same) or needs - distinct.keys() or any(c.get("dependsOnMissing") for c in told)):
+            lacking.add(reference)
+    if direct := sorted(reference for reference, same in distinct.items() if any(c["direct"] for c in same)):
+        graph[REPOSITORY] = direct
+        if any(c["direct"] is None for same in distinct.values() for c in same):
+            lacking.add(REPOSITORY)
+    others = {REPOSITORY, *distinct} - lacking
+    return {
+        "dependencies": [{"ref": reference, "dependsOn": needs} for reference, needs in sorted(graph.items())],
+        "compositions": [{"aggregate": aggregate, "dependencies": sorted(references)} for aggregate, references in (("incomplete", lacking), ("unknown", others)) if references],
+    }
+
+
 def to_cyclonedx(components: list[dict], name: str, version: str | None = None, *, serial_number: str | None = None, timestamp: str | None = None) -> dict:
     """A CycloneDX 1.5 document about the repository `name`. `serial_number` has the form urn:uuid:..., and is random by default."""
     # References have to be unique, and a package can be in several lock files.
@@ -425,5 +494,6 @@ def to_cyclonedx(components: list[dict], name: str, version: str | None = None, 
         distinct.setdefault(_reference(component), []).append(component)
     ordered = sorted(distinct.items())
     document = bom("1.5", name, version, serial_number, timestamp, [_cyclonedx_component(reference, same) for reference, same in ordered])
+    document["metadata"]["component"]["bom-ref"] = REPOSITORY
     vulnerabilities = [_cyclonedx_vulnerability(reference, vulnerability) for reference, same in ordered for vulnerability in _all_vulnerabilities(same)]
-    return {**document, **({"vulnerabilities": vulnerabilities} if vulnerabilities else {})}
+    return {**document, **_dependencies(distinct), **({"vulnerabilities": vulnerabilities} if vulnerabilities else {})}

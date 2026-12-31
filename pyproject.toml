@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["code-review", "static-analysis", "security", "secret-scanning", "sbom"]
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["anthropic>=2.25,<3"]
+dependencies = ["anthropic>=2.25,<3", "PyYAML>=6.0.2,<7"]
 
 [project.urls]
 Repository = "https://github.com/GeneralSubhra/openaunt"

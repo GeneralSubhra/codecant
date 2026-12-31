@@ -1,6 +1,6 @@
 """An inventory of the cryptography in a repository: what the code uses, and the certificates and keys that are files.
 
-A line that contains the marker openaunt:ignore has its asset, but is not reported as a finding.
+A line that contains the marker openaunt:ignore has its asset, but is not reported as a finding. How many findings that leaves out of a file is in `skipped`.
 """
 
 import ast
@@ -15,7 +15,7 @@ from ..gitdiff import git, in_place, long_path, real_path
 from ..tools import _relative, _relative_only
 from .complexity import JS_FILES, LOOK_BACK, UNBALANCED, ParserProcess, _is_word, _JsScanner
 from .docstrings import VENDORED, Budget, first_of_each_rule, in_parser, limited, python_tree, source_texts
-from .sast import IGNORE, IGNORED, MAX_STEPS, NEWLINE, TEST_FILE, Rule, _elements, _is_constant, _Js, _keyword, _last_name, _must_be_unpredictable, _Names, _plain, _snippet, add_findings
+from .sast import IGNORE, IGNORED, MAX_STEPS, NEWLINE, TEST_FILE, Rule, _elements, _is_constant, _Js, _keyword, _last_name, _must_be_unpredictable, _Names, _plain, _snippet, add_findings, suppressed
 from .sbom import MAX_TEXT, bom, shown
 
 # ponytail: one call at a time, and only what it says as a literal. An algorithm, a key size or a mode that comes from a
@@ -841,16 +841,20 @@ def _add(file: str, lines: list[str], uses: list[Use], result: dict) -> None:
     in_string = {use.line: use.in_string for use in uses}
     snippets = {number: _snippet(text.encode(errors="replace")[in_string[number] :].decode(errors="replace"), literals=True) for number, text in texts.items()}
     ignored = {number for number, text in texts.items() if IGNORED.search(text)}
+    left_out = 0
     for use in dict.fromkeys(uses):
         asset, rule = _asset(file, use, snippets[use.line])
         result["assets"].append(asset)
-        if rule and use.line not in ignored:
+        if rule and use.line in ignored:
+            left_out += 1
+        elif rule:
             result["findings"].append(_finding(asset, rule, bool(TEST_FILE.search(file))))
+    result["skipped"] += suppressed(file, left_out)
 
 
 @limited
 def _scanned(file: str, text: str, parser: ParserProcess) -> tuple[str | None, dict | None]:
-    """The reason the file cannot be scanned, if there is one, and its assets and findings."""
+    """The reason the file cannot be scanned, if there is one, and its assets, findings and notes."""
     if file.endswith(".py"):
         reason, uses = in_parser(parser, check_python, text)
         # Python counts a lone \r as a line end.
@@ -859,7 +863,7 @@ def _scanned(file: str, text: str, parser: ParserProcess) -> tuple[str | None, d
         scanner = _JsScanner(text, jsx=not file.endswith(".ts"), typescript=file.endswith((".ts", ".tsx")))
         reason = UNBALANCED if scanner.run() else None
         lines, uses = text.split("\n"), [] if reason else list(js_uses(_Source(scanner)))
-    result: dict[str, list] = {"assets": [], "findings": []}
+    result: dict[str, list] = {"assets": [], "findings": [], "skipped": []}
     _add(file, lines, uses, result)
     return reason, result
 
@@ -884,6 +888,7 @@ def scan_crypto(root: str) -> dict:
                 result["skipped"].append({"path": file, "reason": reason})
             else:
                 result["assets"] += found["assets"]
+                result["skipped"] += found["skipped"]
                 # Not for every file, because it sorts them all.
                 more += _keep_most_urgent(result["assets"]) if len(result["assets"]) > 2 * MAX_ASSETS else 0
                 add_findings(result["findings"], first_of_each_rule(found["findings"], result["skipped"]), result["skipped"])
@@ -895,7 +900,7 @@ def scan_crypto(root: str) -> dict:
             continue
         extension = KEY_FILE.search(file)[1]
         use, header = _file_use(extension and extension.lower(), lines)
-        found = {"assets": result["assets"], "findings": []}
+        found = {"assets": result["assets"], "findings": [], "skipped": result["skipped"]}
         _add(file, [""] * (use.line - 1) + [header + (f" {IGNORE}" if IGNORED.search(lines[use.line - 1]) else "")], [use], found)
         add_findings(result["findings"], found["findings"], result["skipped"])
     more += _keep_most_urgent(result["assets"])

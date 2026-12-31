@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from openaunt.scanners import antipatterns, complexity, crypto, deadcode, docstrings, duplicates, iac, sast
+from openaunt.scanners import antipatterns, complexity, crypto, deadcode, docstrings, duplicates, iac, sast, supplychain
 from openaunt.scanners.run import CONTEXT_KINDS, KINDS, code_lines, identified, scan_everything, with_context
 from openaunt.secretscan import find_secrets, fixture_reason, scanner_modules, scanner_test
 from openaunt.ui import gates, scans, trends
@@ -356,7 +356,7 @@ class CountTest(ViewTestCase):
 class GroupTitleTest(unittest.TestCase):
     def test_every_rule_of_every_scanner_has_a_title_of_its_own(self):
         tables = {
-            "sast": {**sast.PYTHON_RULES, **sast.JS_RULES}, "iac": iac.RULES, "crypto": crypto.RULES, "antipattern": antipatterns.RULES,
+            "sast": {**sast.PYTHON_RULES, **sast.JS_RULES}, "iac": iac.RULES, "supplychain": supplychain.RULES, "crypto": crypto.RULES, "antipattern": antipatterns.RULES,
             "complexity": complexity.GROUP_TITLES, "docstrings": docstrings.GROUP_TITLES, "deadcode": deadcode.GROUP_TITLES, "duplicates": duplicates.GROUP_TITLES,
         }  # fmt: skip
         for kind, rules in tables.items():

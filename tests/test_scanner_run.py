@@ -1,16 +1,20 @@
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import unittest
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+from openaunt import advisories
 from openaunt.gitdiff import git
 from openaunt.scanners import run as scanner_run
 from openaunt.scanners.dependencies import ADVISORY_URL, QUERY_URL
-from openaunt.scanners.run import KINDS, finding_key, identified, packages_to_look_up, scan_everything, without_repeats
+from openaunt.scanners.run import KINDS, finding_key, identified, packages_to_look_up, scan_everything, with_digests, without_repeats
+from test_advisories import Web, record
 from test_gitdiff import temp_dir, temp_repo, write
 from test_scanner_dependencies import Index, pinned
 
@@ -98,7 +102,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([(a["algorithm"], a["test"]) for a in result["assets"]], [("MD5", False)])
         # Two scanners need them, but each question is asked once.
         self.assertEqual(Counter(osv.asked), {QUERY_URL: 1, ADVISORY_URL + LODASH: 1, ADVISORY_URL + MALWARE: 1})
-        self.assertEqual([line.split()[0] for line in said], ["Scanning", "Analysing", "Checking", "Reading", "Sending", "Listing", "Measuring", "Looking", "Looking", "Looking", "Looking", "Reviewing"])
+        self.assertEqual([line.split()[0] for line in said], ["Scanning", "Analysing", "Checking", "Reading", "Sending", "Checking", "Listing", "Measuring", "Looking", "Looking", "Looking", "Looking", "Reviewing"])
         self.assertIn("4 package(s) to OSV.dev", said[4])
 
     def test_a_scanner_that_fails_does_not_stop_the_others(self):
@@ -222,6 +226,48 @@ class ScanTest(unittest.TestCase):
         result = scan_everything(root, lookup=False, review=lambda: {"findings": [{k: v for k, v in in_files.items() if k not in ("kind", "key")}, other], "errors": []})
         self.assertEqual([(f["kind"], f["fingerprint"]) for f in result["findings"]], [("secrets", in_files["fingerprint"]), ("secrets", "github-token:0")])
 
+    def test_the_local_database_answers_in_place_of_osv(self):
+        cargo = "".join(f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' for name, version in [("smallvec", "1.6.0"), ("odd", "1.0.0"), ("fine", "1.0.0")])
+        root = temp_repo(self, {"Cargo.lock": cargo, "go.mod": "module example.com/a\n\nrequire golang.org/x/net v0.1.0\n"})
+        found = record(aliases=["CVE-2021-25900"])
+        with mock.patch.dict(os.environ, {"OPENAUNT_HOME": temp_dir(self)}), mock.patch.object(scanner_run, "_fetch", refuse):
+            advisories.update(["crates.io"], open_url=Web(records=[found, record("GHSA-odd", "odd", events=())]))
+            said = []
+            local = scan_everything(root, transport=advisories.Local(), lookup_unverified=True, on_progress=said.append)
+            advisories.update(["Go"], open_url=Web(ecosystem="Go", records=[record("GO-1", "golang.org/x/net", "Go")]))
+            both = scan_everything(root, transport=advisories.Local(), lookup_unverified=True)
+            online = scan_everything(root, transport=Osv({"smallvec": [found["id"]]}, {found["id"]: found}))
+            with mock.patch.object(scanner_run, "with_exploits", side_effect=OSError):
+                self.assertIn("could not be read", scan_everything(root, transport=advisories.Local(), lookup_unverified=True)["skippedByKind"]["sca"][-1]["reason"])
+        self.assertFalse(any("OSV.dev" in line for line in said))
+        # A module that was not checked is an error, and a package that was not judged is no healthy one.
+        self.assertIn("no data for Go", local["errorsByKind"]["sca"][0])
+        self.assertIn("odd 1.0.0 could not be judged for GHSA-odd", local["skippedByKind"]["sca"][-1]["reason"])
+        self.assertEqual((both["errorsByKind"], both["facts"]["packages"], both["facts"]["healthyPackages"], both["facts"]["uncheckedPackages"]), ({}, 4, 1, 1))
+        self.assertEqual([f["advisory"] for f in both["findings"] if f["kind"] == "sca"], [found["id"], "GO-1"])
+        # The same finding as after a look-up, which gets the data about exploitation too.
+        [mine], [theirs] = ([f for f in result["findings"] if f.get("package") == "smallvec"] for result in (local, online))
+        self.assertEqual(mine, theirs)
+        self.assertEqual((mine["exploit"]["epss"], mine["fixedVersions"], mine["published"]), (0.5, ["1.6.1"], "2026-11-01T00:00:00Z"))
+
+    def test_a_local_scan_has_the_details_of_more_advisories_than_a_look_up(self):
+        count = 201
+        cargo = "".join(f'[[package]]\nname = "p{i}"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' for i in range(count))
+        root = temp_repo(self, {"Cargo.lock": cargo})
+        records = [record(f"GHSA-{i}", f"p{i}", database_specific={"severity": "CRITICAL"}) for i in range(count)]
+        with mock.patch.dict(os.environ, {"OPENAUNT_HOME": temp_dir(self)}):
+            advisories.update(["crates.io"], open_url=Web(records=records))
+            result = scan_everything(root, transport=advisories.Local())
+            with mock.patch.object(advisories, "SCAN_SECONDS", -1):
+                late = scan_everything(root, transport=advisories.Local())
+            with mock.patch.object(advisories.Local, "source", replace(advisories.Local.source, lookups=200)):
+                limited = scan_everything(root, transport=advisories.Local())
+        found = [f for f in result["findings"] if f["kind"] == "sca"]
+        self.assertEqual((len(found), {(f["severity"], f["securitySeverity"], f["securitySeverityBasis"]) for f in found}), (count, {("critical", "critical", "advisory-label")}))
+        self.assertEqual((result["errorsByKind"], result["skippedByKind"].get("sca")), ({}, None))
+        self.assertEqual(late["errorsByKind"]["sca"], ["201 package version(s) were not checked, because the limit for the local advisory database is -1 seconds"])
+        self.assertEqual(limited["skippedByKind"]["sca"], [{"path": "advisories", "reason": "1 of 201 advisories were not looked up, because the limit is 200"}])
+
     def test_an_empty_repository_can_be_scanned(self):
         root = temp_dir(self, "openaunt-")
         git(root, "init")
@@ -262,6 +308,21 @@ class KeyTest(unittest.TestCase):
             self.assertEqual(finding_key({**finding, **same}), finding_key(finding))
             for change in different:
                 self.assertNotEqual(finding_key({**finding, **change}), finding_key(finding), change)
+
+    def test_a_text_that_can_have_a_password_gets_a_slow_digest(self):
+        lines = ["eval(a)", "eval(a); password = 'Summer2024'", "pw = 'Summer2024'; eval(a)", "eval(a, *b, " + "c, " * 1000 + ")", "login(\n    'root', password=\n    'Summer2024', x=eval(a))"]
+        findings = [{"kind": "sast", "file": f"{i}.py", "line": 1, "rule": "R", "title": "t", "snippet": "pw = [redacted]" if line.startswith("pw") else "x", "key": f"k{i}"} for i, line in enumerate(lines)]
+        root = temp_repo(self, {f"{i}.py": f"{line}\n" for i, line in enumerate(lines)})
+        found = with_digests(root, findings, {})
+        fast = [hashlib.sha256("\n".join(map(str.strip, line.split("\n"))).encode()).hexdigest()[:16] for line in lines]
+        self.assertEqual([f["digest"] == other for f, other in zip(found, fast, strict=True)], [True, False, False, False, False])
+        self.assertEqual(found, with_digests(root, findings, {}))
+        # The key is the salt.
+        self.assertNotEqual(found[1]["digest"], with_digests(root, [{**findings[1], "key": "other"}], {})[0]["digest"])
+        with mock.patch.object(scanner_run, "MAX_SLOW_DIGESTS", 2):
+            self.assertEqual(["digest" in f for f in with_digests(root, findings, {})], [True, True, True, False, False])
+            result = scan_everything(root, security_only=True, lookup=False)
+            self.assertRegex(next(s["reason"] for s in result["skippedByKind"]["sast"] if s["path"] == "digests"), "^[0-9]+ findings have no digest")
 
     def test_findings_without_a_kind_get_one(self):
         found = [{"file": "a", "line": 1, "category": "bug", "title": "t"}, {"file": "a", "line": 1, "category": "security", "title": "t", "fingerprint": "f:1"}]
