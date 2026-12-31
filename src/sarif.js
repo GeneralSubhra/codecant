@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+export const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const LEVELS = { critical: 'error', major: 'warning', minor: 'note' };
 
 /** The findings as a SARIF 2.1.0 log, the format GitHub code scanning reads. */

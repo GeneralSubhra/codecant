@@ -1,0 +1,100 @@
+{
+  "name": "opencant",
+  "displayName": "OpenCAnt",
+  "description": "Runs the installed OpenCAnt command-line tool on your workspace and shows its findings as problems",
+  "version": "0.1.0",
+  "publisher": "opencant",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "./extension.js",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onCommand:opencant.scanSecrets",
+    "onCommand:opencant.runScanners",
+    "onCommand:opencant.reviewChanges",
+    "onCommand:opencant.clearProblems",
+    "onCommand:opencant.openDashboard"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "OpenCAnt runs git in the folder, and the git configuration of a repository can make git run programs. The extension does nothing until you trust the workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "OpenCAnt is a command-line tool and needs the files on disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "opencant.scanSecrets",
+        "category": "OpenCAnt",
+        "title": "Scan workspace for secrets"
+      },
+      {
+        "command": "opencant.runScanners",
+        "category": "OpenCAnt",
+        "title": "Scan workspace with the built-in scanners"
+      },
+      {
+        "command": "opencant.reviewChanges",
+        "category": "OpenCAnt",
+        "title": "Review my uncommitted changes"
+      },
+      {
+        "command": "opencant.clearProblems",
+        "category": "OpenCAnt",
+        "title": "Clear problems"
+      },
+      {
+        "command": "opencant.openDashboard",
+        "category": "OpenCAnt",
+        "title": "Open the local dashboard"
+      }
+    ],
+    "configuration": {
+      "title": "OpenCAnt",
+      "properties": {
+        "opencant.toolPath": {
+          "type": "string",
+          "default": "opencant",
+          "scope": "machine",
+          "description": "The opencant command: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
+        },
+        "opencant.pythonPath": {
+          "type": "string",
+          "default": "python",
+          "scope": "machine",
+          "description": "The Python that OpenCAnt is installed in, for the built-in scanners: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
+        },
+        "opencant.timeoutSeconds": {
+          "type": "integer",
+          "default": 1800,
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "End a run of the tool that takes longer than this many seconds."
+        },
+        "opencant.defaultScanners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "The scanners that are selected at first when you scan with the built-in scanners, such as sast or iac. Empty: the tool's own default."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

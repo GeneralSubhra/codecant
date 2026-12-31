@@ -1,0 +1,23 @@
+usage: python -m opencant.scanners [-h] [--json] [--offline]
+                                   [--only NAME[,NAME]]
+                                   path
+
+Scan a repository for complex functions, vulnerable dependencies, dependency
+licences, risky code, risky infrastructure files, weak cryptography, missing
+documentation, dead code and duplicated code, and list its packages. This
+command is temporary, until the scanners are part of the main opencant
+command.
+
+positional arguments:
+  path                a folder in a git repository; the whole repository is
+                      scanned
+
+options:
+  -h, --help          show this help message and exit
+  --json              print one JSON document: {findings, skipped, errors},
+                      with components from sbom and assets from crypto
+  --offline           do not look up known vulnerabilities at OSV.dev
+  --only NAME[,NAME]  run only these scanners: complexity, dependencies, sast,
+                      iac, crypto, docstrings, deadcode, duplicates,
+                      antipattern, sbom. Without it: complexity, dependencies,
+                      sast, iac

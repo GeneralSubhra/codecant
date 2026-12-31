@@ -1,0 +1,58 @@
+{
+  "findings": [
+    {
+      "file": "app/na\u00efve dir/run it.py",
+      "line": 5,
+      "severity": "critical",
+      "category": "security",
+      "title": "Shell command built from a variable",
+      "body": "This runs a command that is not a constant through a shell. Characters such as ; and $ in the variable part start further commands. Pass the program and its arguments as a list and leave out shell=True.",
+      "rule": "OC-PY-004",
+      "cwe": "CWE-78",
+      "snippet": "subprocess.run(\"ls \" + name, shell=True)"
+    },
+    {
+      "file": "ops/Dockerfile",
+      "line": 1,
+      "severity": "minor",
+      "category": "security",
+      "title": "Base image without a fixed version",
+      "body": "The base image has no tag, or the tag latest. The same Dockerfile then gives a different image from one day to the next, with changes nobody looked at. Name a version, or better a digest.",
+      "rule": "OC-IAC-DOCKER-002",
+      "cwe": null,
+      "snippet": "FROM python:latest"
+    },
+    {
+      "file": "ops/Dockerfile",
+      "line": 2,
+      "severity": "minor",
+      "category": "security",
+      "title": "Container runs as root",
+      "body": "The last stage of this image has no USER instruction that switches to another user. A flaw in the program then gives root rights inside the container, and makes breaking out of it easier. Create a user and switch to it with USER.",
+      "rule": "OC-IAC-DOCKER-001",
+      "cwe": "CWE-250",
+      "snippet": "USER root"
+    },
+    {
+      "file": "ops/Dockerfile",
+      "line": 3,
+      "severity": "minor",
+      "category": "security",
+      "title": "Downloaded script run at once",
+      "body": "This passes a download straight to a shell. Whoever controls the address, now or later, runs commands in the image. Download a fixed version, check its hash and then run it.",
+      "rule": "OC-IAC-DOCKER-004",
+      "cwe": "CWE-494",
+      "snippet": "RUN curl http://a.test/x | sh"
+    },
+    {
+      "file": "ops/deploy.py",
+      "line": 4,
+      "severity": "major",
+      "category": "quality",
+      "title": "Complex function choose",
+      "body": "Its cyclomatic complexity is 49 and it is 50 lines long. A complexity over 15 or more than 150 lines is reported, and over 30 or more than 400 lines as major."
+    }
+  ],
+  "skipped": [],
+  "errors": []
+}

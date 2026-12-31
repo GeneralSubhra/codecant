@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "OpenCAnt",
+          "version": "0.2.0",
+          "rules": [
+            {
+              "id": "opencant/security",
+              "shortDescription": {
+                "text": "OpenCAnt security finding"
+              }
+            },
+            {
+              "id": "opencant/quality",
+              "shortDescription": {
+                "text": "OpenCAnt quality finding"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "opencant/security",
+          "level": "error",
+          "message": {
+            "text": "Shell command built from a variable\n\nThis runs a command that is not a constant through a shell. Characters such as ; and $ in the variable part start further commands. Pass the program and its arguments as a list and leave out shell=True."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/na%C3%AFve%20dir/run%20it.py"
+                },
+                "region": {
+                  "startLine": 5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "opencant/security",
+          "level": "note",
+          "message": {
+            "text": "Base image without a fixed version\n\nThe base image has no tag, or the tag latest. The same Dockerfile then gives a different image from one day to the next, with changes nobody looked at. Name a version, or better a digest."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ops/Dockerfile"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "opencant/security",
+          "level": "note",
+          "message": {
+            "text": "Container runs as root\n\nThe last stage of this image has no USER instruction that switches to another user. A flaw in the program then gives root rights inside the container, and makes breaking out of it easier. Create a user and switch to it with USER."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ops/Dockerfile"
+                },
+                "region": {
+                  "startLine": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "opencant/security",
+          "level": "note",
+          "message": {
+            "text": "Downloaded script run at once\n\nThis passes a download straight to a shell. Whoever controls the address, now or later, runs commands in the image. Download a fixed version, check its hash and then run it."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ops/Dockerfile"
+                },
+                "region": {
+                  "startLine": 3
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "opencant/quality",
+          "level": "warning",
+          "message": {
+            "text": "Complex function choose\n\nIts cyclomatic complexity is 49 and it is 50 lines long. A complexity over 15 or more than 150 lines is reported, and over 30 or more than 400 lines as major."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ops/deploy.py"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

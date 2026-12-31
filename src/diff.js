@@ -5,12 +5,30 @@ import path from 'node:path';
 const MAX_BYTES = 200 * 1024;
 const MAX_FILES = 50;
 const OVER_LIMIT = `over the ${MAX_FILES}-file limit`;
+/** The most a full review takes: number of files, and bytes of file content in total. */
+export const FULL_LIMITS = { files: 200, bytes: 1.5 * 1024 * 1024 };
+const SOURCE =
+  /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|astro|py|pyi|rb|php|java|kt|kts|scala|groovy|clj|cljs|go|rs|zig|nim|c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm|cs|fs|vb|swift|dart|lua|pl|pm|r|jl|ex|exs|erl|hs|ml|mli|sol|asm|sh|bash|zsh|ps1|psm1|bat|cmd|sql)$/i;
 const GENERATED =
   /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|composer\.lock|Gemfile\.lock|Cargo\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|pdm\.lock|flake\.lock|mix\.lock|Podfile\.lock|pubspec\.lock|packages\.lock\.json|go\.sum)$|\.(min\.js|min\.css|map|snap)$/;
 
+// A repository's own config can name commands for git to run, and it may come from someone else.
+// ponytail: git still runs the clean filters (filter.<name>.clean) a repository configures when it
+// diffs, and has no switch for that. Only review repositories you trust.
+const SETTINGS = [
+  'core.quotePath=false',
+  'diff.suppressBlankEmpty=false',
+  'core.fsmonitor=false',
+  // Leave the user's index alone. GIT_OPTIONAL_LOCKS below does not cover `git diff`, only the `git status` it runs in submodules.
+  'diff.autoRefreshIndex=false',
+].flatMap((setting) => ['-c', setting]);
+const DIFF = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/', '-M'];
+
 export function git(cwd, ...args) {
-  return execFileSync('git', ['-c', 'core.quotePath=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
+  return execFileSync('git', [...SETTINGS, ...args], {
     cwd,
+    // In a partial clone a missing object would be fetched: a network call, through a command the config can name.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' },
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     timeout: 30_000,
@@ -35,7 +53,7 @@ export function inPlace(realRoot, name) {
 }
 
 /** Split a unified diff into reviewable files and skipped ones. `excluded` is a set of file names to skip. */
-export function parseDiff(raw, excluded = new Set()) {
+export function parseDiff(raw, excluded = new Set(), maxFiles = MAX_FILES) {
   const files = [];
   const skipped = [];
   // With --cached, git prints this line instead of a diff for a conflicted file.
@@ -54,7 +72,7 @@ export function parseDiff(raw, excluded = new Set()) {
     else if (/^(Binary files |GIT binary patch)/m.test(header)) skip('binary');
     else if (GENERATED.test(name)) skip('generated');
     else if (section.length > MAX_BYTES) skip('diff too large');
-    else if (files.length >= MAX_FILES) skip(OVER_LIMIT);
+    else if (files.length >= maxFiles) skip(OVER_LIMIT);
     else files.push({ path: name, diff: section });
   }
   return { files, skipped };
@@ -109,21 +127,53 @@ function addUntracked(root, files, skipped, excluded) {
 /**
  * Names of the files that match any of the `--exclude` patterns, as git itself matches them.
  * A pathspec on `git diff` would be shorter, but it turns a rename out of an excluded directory into a new file.
+ * `list` is the git command that lists the files to match.
  */
-function excludedFiles(root, patterns) {
+function excludedFiles(root, patterns, list = ['ls-files', '--cached', '--others', '--exclude-standard']) {
   // Without a pathspec git would list every file.
   if (!patterns.length) return new Set();
   const pathspecs = patterns.map((p) => `:(glob)${p}`);
-  return new Set(git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...pathspecs).split('\0'));
+  return new Set(git(root, ...list, '-z', '--', ...pathspecs).split('\0'));
 }
+
+const emptyTree = (root) => git(root, 'hash-object', '-t', 'tree', '--stdin').trim();
 
 /** HEAD, or git's empty tree in a repository with no commits yet. */
 function headOrEmptyTree(root) {
   try {
     return git(root, 'rev-parse', '--verify', '--quiet', 'HEAD').trim();
   } catch {
-    return git(root, 'hash-object', '-t', 'tree', '--stdin').trim();
+    return emptyTree(root);
   }
+}
+
+export const repoRoot = (cwd) => fs.realpathSync.native(git(cwd, 'rev-parse', '--show-toplevel').trim());
+
+/** Size of the file that `diff` adds. */
+const contentBytes = (diff) =>
+  newLines(diff).reduce((sum, { text }) => sum + Buffer.byteLength(text) + 1, 0) - (diff.endsWith('\n\\ No newline at end of file\n') ? 1 : 0);
+
+/** Every file at HEAD, as a diff that adds it, up to `limits`. */
+function collectAll(root, exclude, limits) {
+  const range = [emptyTree(root), headOrEmptyTree(root)];
+  // Listed from the commit: the index can lack a file that HEAD has.
+  const excluded = excludedFiles(root, exclude, ['diff', '--name-only', ...range]);
+  const { files: found, skipped } = parseDiff(git(root, ...DIFF, ...range, '--'), excluded, Infinity);
+  // ponytail: source code first, then path order, says nothing about which files matter, so in a repository over
+  // the limits the same late paths are never reviewed. Rank by risk or recent change, or review in parts, to lift it.
+  found.sort((a, b) => SOURCE.test(b.path) - SOURCE.test(a.path) || (a.path < b.path ? -1 : 1));
+  let count = 0;
+  let bytes = 0;
+  for (const { diff } of found) {
+    const size = contentBytes(diff);
+    if (count >= limits.files || bytes + size > limits.bytes) break;
+    count++;
+    bytes += size;
+  }
+  skipped.push(...found.slice(count).map((f) => ({ path: f.path, reason: 'over the full-review limit' })));
+  const byReason = {};
+  for (const { reason } of skipped) byReason[reason] = (byReason[reason] ?? 0) + 1;
+  return { root, files: found.slice(0, count), skipped, totals: { files: count, bytes, skipped: byReason } };
 }
 
 /**
@@ -132,20 +182,22 @@ function headOrEmptyTree(root) {
  *   staged:  only what is staged
  *   base:    everything since the merge-base with that branch, plus uncommitted work
  *   base and committed: only what the commits since the merge-base changed
+ *   full:    no changes but every file at HEAD, whatever the options above say. The result then also has
+ *            `totals`: {files, bytes, skipped}, what is to be reviewed and the number of skipped files by reason
  * Files matching a pattern in `exclude` are skipped.
  */
-export function collectChanges(cwd, { staged = false, base, committed = false, exclude = [] } = {}) {
-  const root = fs.realpathSync.native(git(cwd, 'rev-parse', '--show-toplevel').trim());
+export function collectChanges(cwd, { staged = false, base, committed = false, full = false, exclude = [], limits = FULL_LIMITS } = {}) {
+  const root = repoRoot(cwd);
+  if (full) return collectAll(root, exclude, limits);
   const excluded = excludedFiles(root, exclude);
-  const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/', '-M'];
   if (staged) {
     // ponytail: tools read the working tree, so line numbers can drift if a
     // staged file also has unstaged edits. Read from the index if that matters.
-    return { root, ...parseDiff(git(root, ...diffArgs, '--cached'), excluded) };
+    return { root, ...parseDiff(git(root, ...DIFF, '--cached'), excluded) };
   }
   const from = base === undefined ? headOrEmptyTree(root) : git(root, 'merge-base', base, 'HEAD').trim();
-  if (committed) return { root, ...parseDiff(git(root, ...diffArgs, from, 'HEAD', '--'), excluded) };
-  const parsed = parseDiff(git(root, ...diffArgs, from), excluded);
+  if (committed) return { root, ...parseDiff(git(root, ...DIFF, from, 'HEAD', '--'), excluded) };
+  const parsed = parseDiff(git(root, ...DIFF, from), excluded);
   const skipped = parsed.skipped;
   // The directory, not the file: git shows a changed symlink as its target path and does not follow it.
   const files = parsed.files.filter((f) => {

@@ -35,11 +35,111 @@ outputs:
 runs:
   using: composite
   steps:
-    - run: npm ci --omit=dev
-      shell: bash
-      working-directory: ${{ github.action_path }}
+    # The repository under review is untrusted, and the working directory of both steps. The workflow's environment can lead
+    # into it, and so can variables that earlier steps set. Three things keep its files from being run:
+    # - bash as a full path, not looked up in PATH, and with -p, so that it takes no start file, functions or options from the environment;
+    # - empty LD_ variables, with which the loader would put libraries into bash. The scripts restore the harmless part of LD_LIBRARY_PATH;
+    # - the start of each script, which cleans the environment for everything that it runs.
+    # This step gets neither the API key nor the token. The packages it installs run in the next step, which has both, so they are pinned.
+    - id: install
+      run: |
+        # Same text in both steps, up to "End of the same text". What starts from here on gets no other variable than these:
+        # where programs are, the user's directory (git's settings), the proxy and the certificates of the runner.
+        for name in $(compgen -e); do
+          case "$name" in
+            PATH | HOME | SSL_CERT_FILE | SSL_CERT_DIR | REQUESTS_CA_BUNDLE | CURL_CA_BUNDLE) ;;
+            HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | http_proxy | https_proxy | all_proxy | no_proxy) ;;
+            *) export -n "$name" ;;
+          esac
+        done
+        # Even of these, nothing may lead into the repository, or depend on the working directory.
+        repository=$PWD
+        real_repository=$(pwd -P)
+        outside() {
+          local real
+          [[ "$1" == /* ]] && real=$(cd "$1" 2> /dev/null && pwd -P) && [[ "$1/" != "$repository"/* && "$real/" != "$real_repository"/* ]]
+        }
+        only_outside() {
+          local entry entries kept=
+          IFS=: read -ra entries <<< "$1"
+          for entry in "${entries[@]}"; do
+            if outside "$entry"; then kept+="${kept:+:}$entry"; fi
+          done
+          printf '%s' "$kept"
+        }
+        PATH=$(only_outside "$PATH")
+        if ! outside "$HOME"; then export -n HOME; fi
+        LD_LIBRARY_PATH=$(only_outside "$JOB_LIBRARY_PATH")
+        if [ -n "$LD_LIBRARY_PATH" ]; then export LD_LIBRARY_PATH; fi
+        # For a Python that is started by another one without -I.
+        export PYTHONSAFEPATH=1 PYTHONNOUSERSITE=1
+        # Bash passes on what is no valid name to it, such as a function that an earlier step exported.
+        clean=(env)
+        while IFS= read -r -d '' variable; do
+          name=${variable%%=*}
+          if [[ -n "$name" && ! "$name" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]]; then clean+=(-u "$name"); fi
+        done < <(env -0)
+        # End of the same text.
+        directory=$(mktemp -d "$RUNNER_TEMP/opencant.XXXXXXXXXX")
+        trap '[ "$?" -eq 0 ] || rm -rf -- "$directory"' EXIT
+        cd "$directory"
+        if ! "${clean[@]}" python3 -I -c 'import sys; sys.exit(not (3, 11) <= sys.version_info[:2] <= (3, 13))'; then
+          echo "opencant: this action needs Python 3.11, 3.12 or 3.13 as python3, from outside the repository. Use a runner that has it, such as ubuntu-24.04, or add a step with actions/setup-python before this action" >&2
+          exit 2
+        fi
+        export PIP_CONFIG_FILE=/dev/null PIP_NO_INPUT=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+        "${clean[@]}" python3 -I -m venv venv
+        "${clean[@]}" venv/bin/python -I -m pip --isolated --no-input --disable-pip-version-check install --quiet --no-cache-dir \
+          --require-hashes --only-binary :all: --no-deps -r "$GITHUB_ACTION_PATH/action/requirements.lock"
+        # Fails when the lock file lacks a package that this runner needs.
+        "${clean[@]}" venv/bin/python -I -m pip --isolated --disable-pip-version-check check
+        echo "directory=$directory" >> "$GITHUB_OUTPUT"
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
+      env:
+        LD_PRELOAD: ''
+        LD_AUDIT: ''
+        LD_LIBRARY_PATH: ''
+        JOB_LIBRARY_PATH: ${{ env.LD_LIBRARY_PATH }}
     - id: review
       run: |
+        # Same text in both steps, up to "End of the same text". What starts from here on gets no other variable than these:
+        # where programs are, the user's directory (git's settings), the proxy and the certificates of the runner.
+        for name in $(compgen -e); do
+          case "$name" in
+            PATH | HOME | SSL_CERT_FILE | SSL_CERT_DIR | REQUESTS_CA_BUNDLE | CURL_CA_BUNDLE) ;;
+            HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | http_proxy | https_proxy | all_proxy | no_proxy) ;;
+            *) export -n "$name" ;;
+          esac
+        done
+        # Even of these, nothing may lead into the repository, or depend on the working directory.
+        repository=$PWD
+        real_repository=$(pwd -P)
+        outside() {
+          local real
+          [[ "$1" == /* ]] && real=$(cd "$1" 2> /dev/null && pwd -P) && [[ "$1/" != "$repository"/* && "$real/" != "$real_repository"/* ]]
+        }
+        only_outside() {
+          local entry entries kept=
+          IFS=: read -ra entries <<< "$1"
+          for entry in "${entries[@]}"; do
+            if outside "$entry"; then kept+="${kept:+:}$entry"; fi
+          done
+          printf '%s' "$kept"
+        }
+        PATH=$(only_outside "$PATH")
+        if ! outside "$HOME"; then export -n HOME; fi
+        LD_LIBRARY_PATH=$(only_outside "$JOB_LIBRARY_PATH")
+        if [ -n "$LD_LIBRARY_PATH" ]; then export LD_LIBRARY_PATH; fi
+        # For a Python that is started by another one without -I.
+        export PYTHONSAFEPATH=1 PYTHONNOUSERSITE=1
+        # Bash passes on what is no valid name to it, such as a function that an earlier step exported.
+        clean=(env)
+        while IFS= read -r -d '' variable; do
+          name=${variable%%=*}
+          if [[ -n "$name" && ! "$name" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]]; then clean+=(-u "$name"); fi
+        done < <(env -0)
+        # End of the same text.
+        trap 'rm -rf -- "$DIRECTORY"' EXIT
         # A file that is already there, such as one committed by the pull request, must not pass for the result of this run.
         if [ -n "$SARIF_FILE" ] && { [ -e "$SARIF_FILE" ] || [ -L "$SARIF_FILE" ]; }; then
           echo "opencant: something already exists at the sarif-file path" >&2
@@ -55,13 +155,26 @@ runs:
           *) echo "opencant: security-only must be true or false" >&2; exit 2 ;;
         esac
         if [ -n "$SARIF_FILE" ]; then args+=("--sarif=$SARIF_FILE"); fi
+        # Python starts outside the repository, takes the tool from the action's own directory, and only then goes to the repository.
+        launcher='import os, sys; sys.path.append(sys.argv.pop(1)); from opencant.cli import main; os.chdir(sys.argv.pop(1)); sys.exit(main())'
         code=0
-        node "$GITHUB_ACTION_PATH/src/cli.js" --base "refs/remotes/origin/$BASE_REF" --github \
-          --model "$MODEL" --effort "$EFFORT" --fail-on "$FAIL_ON" --comment-on "$COMMENT_ON" "${args[@]}" || code=$?
+        (
+          cd "$DIRECTORY"
+          # The tool also gets the key, the address of the workflow's own gateway if it sets one, the token, and what it reads about the pull request. Only the tool: not even rm above.
+          export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL GITHUB_TOKEN GITHUB_EVENT_PATH GITHUB_REPOSITORY GITHUB_API_URL
+          exec "${clean[@]}" venv/bin/python -I -B -c "$launcher" "$GITHUB_ACTION_PATH" "$repository" \
+            --base "refs/remotes/origin/$BASE_REF" --github \
+            --model "$MODEL" --effort "$EFFORT" --fail-on "$FAIL_ON" --comment-on "$COMMENT_ON" "${args[@]}"
+        ) || code=$?
         if [ -n "$SARIF_FILE" ] && [ -f "$SARIF_FILE" ]; then echo "sarif-written=true" >> "$GITHUB_OUTPUT"; fi
         exit "$code"
-      shell: bash
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       env:
+        LD_PRELOAD: ''
+        LD_AUDIT: ''
+        LD_LIBRARY_PATH: ''
+        JOB_LIBRARY_PATH: ${{ env.LD_LIBRARY_PATH }}
+        DIRECTORY: ${{ steps.install.outputs.directory }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         BASE_REF: ${{ github.base_ref }}

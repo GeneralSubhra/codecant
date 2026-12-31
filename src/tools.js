@@ -16,6 +16,16 @@ function attempt(message, fn) {
   }
 }
 
+/**
+ * Refuse an absolute path. This must come before anything looks the path up: on Windows,
+ * opening `\\host\share` connects to that host and can send it the user's credentials.
+ */
+function relativeOnly(p) {
+  // On Windows `D:x` is relative, but to another drive.
+  if (path.win32.isAbsolute(p) || (process.platform === 'win32' && /^[a-z]:/i.test(p))) throw new Error('path is outside the repository');
+  return p;
+}
+
 const lsFiles = (trackedOnly) => ['ls-files', '--cached', ...(trackedOnly ? [] : ['--others', '--exclude-standard'])];
 
 /**
@@ -27,12 +37,19 @@ const lsFiles = (trackedOnly) => ['ls-files', '--cached', ...(trackedOnly ? [] :
  * With `trackedOnly`, so are files git would track but does not yet.
  */
 export function resolveReadable(root, p, trackedOnly) {
+  relativeOnly(String(p));
   const realRoot = fs.realpathSync.native(root);
-  const real = attempt('no such file in the repository', () => fs.realpathSync.native(path.resolve(realRoot, String(p))));
-  const rel = path.relative(realRoot, real);
-  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new Error('path is outside the repository');
-  }
+  const relative = (to) => {
+    const rel = path.relative(realRoot, to);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error('path is outside the repository');
+    }
+    return rel;
+  };
+  const named = path.resolve(realRoot, String(p));
+  relative(named);
+  const real = attempt('no such file in the repository', () => fs.realpathSync.native(named));
+  const rel = relative(real);
   const relPosix = rel.split(path.sep).join('/');
   const known = attempt('git could not check this path', () =>
     git(realRoot, '--literal-pathspecs', ...lsFiles(trackedOnly), '-z', '--', relPosix),
@@ -56,10 +73,10 @@ export function readFile(root, { path: p, offset = 1, limit = 2000 }, trackedOnl
   );
 }
 
-const MAX_GUIDANCE_BYTES = 32 * 1024;
+export const MAX_GUIDANCE_BYTES = 32 * 1024;
 
 /** Read one guidance file, from `commit` if given; undefined when there is none. Throws the reason when it cannot be used. */
-function readGuidanceFile(root, name, commit) {
+export function readGuidanceFile(root, name, commit) {
   let size;
   let read;
   if (commit) {
@@ -109,7 +126,7 @@ export function readGuidance(root, { base, committed = false } = {}) {
 // Given a plain path, git opens that directory directly, and on Windows aliases
 // such as GIT~1 then get past the ignore rules. An icase pathspec makes it walk
 // down from the root instead.
-const pathspec = (p) => `:(icase)${p}`;
+const pathspec = (p) => `:(icase)${relativeOnly(p)}`;
 
 /** Run a git command that prints NUL-separated paths and keep the entries that are really in the repository. */
 function gitEntries(root, separator, args) {

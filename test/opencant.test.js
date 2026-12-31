@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
-import { collectChanges, git, parseDiff } from '../src/diff.js';
-import { anthropicStage, review, shouldFail } from '../src/review.js';
+import { collectChanges, git, newLines, parseDiff } from '../src/diff.js';
+import { anthropicStage, review, reviewChanges, scanRepository, shouldFail } from '../src/review.js';
 import { toSarif } from '../src/sarif.js';
 import { grep, listFiles, makeTools, readFile, readGuidance } from '../src/tools.js';
 
@@ -108,6 +109,22 @@ test('tools read tracked files and refuse everything else', (t) => {
 
   assert.equal(grep(root, { pattern: 'needle' }), 'a.js:2:needle');
   assert.equal(grep(root, { pattern: 'hidden' }), 'no matches');
+});
+
+test('tools refuse absolute, network and device paths without touching them', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  const touched = [];
+  const { native } = fs.realpathSync;
+  fs.realpathSync.native = (p, ...rest) => (touched.push(p), native(p, ...rest));
+  t.after(() => (fs.realpathSync.native = native));
+  for (const p of ['\\\\host.invalid\\share\\x', '//host.invalid/share/x', '\\\\.\\C:\\x', '\\\\?\\C:\\x', 'C:\\x', '/etc/passwd', path.join(root, 'a.js')]) {
+    for (const run of [() => readFile(root, { path: p }), () => grep(root, { pattern: 'x', path: p }), () => listFiles(root, { pattern: p })]) {
+      assert.throws(run, { message: 'path is outside the repository' }, p);
+    }
+  }
+  // Nor is a relative path that leaves the repository looked up; only the root is.
+  assert.throws(() => readFile(root, { path: '../none' }), { message: 'path is outside the repository' });
+  assert.deepEqual(touched, [root]);
 });
 
 test('tools refuse Windows aliases of ignored paths', { skip: process.platform !== 'win32' }, (t) => {
@@ -1016,4 +1033,251 @@ test('the CLI rejects --sarif without a path, and writes no file when it cannot 
     assert.match(stderr, args.length > 2 ? /^opencant: --effort/ : /^opencant: .*--sarif.*\n$/);
   }
   assert.ok(!fs.existsSync(path.join(root, 'out.sarif')));
+});
+
+test('a full collection has every file at HEAD, with its own line numbers', (t) => {
+  const root = tempRepo(t, { 'old.js': 'one\n\nthree\n', 'a.js': 'one\n', 'dir/é b.md': 'no newline' });
+  for (const text of ['two\n', 'three\n', 'x\n@@ -1 +9 @@\n']) commitAll(root, { 'a.js': text });
+  write(root, { 'a.js': 'uncommitted\n', 'staged.js': 'x\n', 'untracked.js': 'x\n' });
+  git(root, 'add', 'staged.js');
+  const { files, skipped, totals } = collectChanges(path.join(root, 'dir'), { full: true });
+  assert.deepEqual(files.map((f) => [f.path, newLines(f.diff)]), [
+    ['a.js', [{ line: 1, added: true, text: 'x' }, { line: 2, added: true, text: '@@ -1 +9 @@' }]],
+    ['old.js', ['one', '', 'three'].map((text, i) => ({ line: i + 1, added: true, text }))],
+    ['dir/é b.md', [{ line: 1, added: true, text: 'no newline' }]],
+  ]);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(totals, { files: 3, bytes: 'x\n@@ -1 +9 @@\n'.length + 'one\n\nthree\n'.length + 'no newline'.length, skipped: {} });
+});
+
+test('a full collection works before the first commit', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n' });
+  git(root, 'update-ref', '-d', 'HEAD');
+  const { files, skipped, totals } = collectChanges(root, { full: true, exclude: ['a.js'] });
+  assert.deepEqual({ files, skipped, totals }, { files: [], skipped: [], totals: { files: 0, bytes: 0, skipped: {} } });
+});
+
+test('a full collection follows the skip rules and exclusions, and counts the skipped files', (t) => {
+  const root = tempRepo(t, { 'a.js': 'one\n', 'x.bin': '\0', 'yarn.lock': 'x\n', 'b.min.js': 'x\n', 'big.txt': 'x'.repeat(201 * 1024), 'gen/a.js': 'x\n', 'gen/b.js': 'x\n' });
+  git(root, 'update-index', '--add', '--cacheinfo', `160000,${git(root, 'rev-parse', 'HEAD').trim()},sub`);
+  git(root, 'commit', '-m', 'sub');
+  // Still in HEAD, so it must still be excluded.
+  git(root, 'rm', '--cached', 'gen/b.js');
+  const { files, skipped, totals } = collectChanges(root, { full: true, exclude: ['gen/**'] });
+  assert.deepEqual(paths(files), ['a.js']);
+  assert.deepEqual(Object.fromEntries(skipped.map((s) => [s.path, s.reason])), {
+    'x.bin': 'binary', 'yarn.lock': 'generated', 'b.min.js': 'generated', 'big.txt': 'diff too large', 'gen/a.js': 'excluded', 'gen/b.js': 'excluded', sub: 'submodule',
+  });
+  assert.deepEqual(totals, { files: 1, bytes: 4, skipped: { binary: 1, generated: 2, 'diff too large': 1, excluded: 2, submodule: 1 } });
+});
+
+test('a full collection admits source code first, then path order, up to either limit', (t) => {
+  const root = tempRepo(t, { 'a.md': '1234\n', 'b.txt': '1\n', 'src/z.PY': '1234\n', 'src/m.go': '1234\n', 'z.js': '1234\n' });
+  const admitted = (limits) => {
+    const { files, skipped, totals } = collectChanges(root, { full: true, limits });
+    assert.equal(totals.files, files.length);
+    assert.deepEqual(totals.skipped, skipped.length ? { 'over the full-review limit': skipped.length } : {});
+    assert.equal(files.length + skipped.length, 5);
+    return [files.map((f) => f.path).join(' '), totals.bytes];
+  };
+  assert.deepEqual(admitted(undefined), ['src/m.go src/z.PY z.js a.md b.txt', 22]);
+  assert.deepEqual(admitted({ files: 2, bytes: 1000 }), ['src/m.go src/z.PY', 10]);
+  assert.deepEqual(admitted({ files: 9, bytes: 15 }), ['src/m.go src/z.PY z.js', 15]);
+  // a.md does not fit, and b.txt, which would, comes after it.
+  assert.deepEqual(admitted({ files: 9, bytes: 17 }), ['src/m.go src/z.PY z.js', 15]);
+});
+
+test('a full collection goes past the 50-file limit, to 200 files', (t) => {
+  const root = tempRepo(t, Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`${i}.js`, 'x\n'])));
+  const { files, skipped } = collectChanges(root, { full: true });
+  assert.equal(files.length, 200);
+  assert.deepEqual(skipped, [{ path: '99.js', reason: 'over the full-review limit' }]);
+});
+
+/** The prompts of a review of six files that plans, reviews and verifies, and its progress. */
+async function promptsOf(options) {
+  const prompts = [];
+  const progress = [];
+  const stage = async (prompt, { properties }) => {
+    prompts.push(prompt);
+    if (properties.hypotheses) return { hypotheses: ['h1', 'h2'] };
+    return properties.findings ? { findings: [{ ...finding('1.js'), category: 'security' }] } : { verdicts: [] };
+  };
+  await review(SIX, stage, (line) => progress.push(line), options);
+  return { prompts, progress };
+}
+
+test('the prompts of a review of changes stay as they are, and a full review adds one paragraph to each', async () => {
+  // If you change a prompt on purpose, update these.
+  for (const [securityOnly, pinned] of [
+    [false, '79e7a800d02c10462b48a32295927b73386693f624b5a25f1c27c27c5138d19a'],
+    [true, '876c628d62e378e0a94c5f99564d9549145df02123c80ff028fd42e10961b664'],
+  ]) {
+    const { prompts } = await promptsOf({ securityOnly });
+    assert.equal(createHash('sha256').update(prompts.join('\0')).digest('hex'), pinned);
+    const full = (await promptsOf({ securityOnly, totals: { bytes: 200 * 1024 } })).prompts;
+    assert.equal(full.length, 4);
+    const paragraph = full[0].slice(prompts[0].length);
+    assert.match(paragraph, /^\n\nThis is a review of whole files as they stand, not of a change\. [^\n]+$/);
+    assert.deepEqual(full.map((p) => p.replace(paragraph, '')), prompts);
+    assert.ok(full.every((p) => p.includes(paragraph)));
+  }
+});
+
+test('a full review over 200 KB skips the plan and says so', async () => {
+  const over = await promptsOf({ totals: { bytes: 200 * 1024 + 1 } });
+  assert.equal(over.prompts.length, 3);
+  assert.ok(!over.prompts.some((p) => p.includes('Here is the whole change')));
+  assert.equal(over.progress[0], 'Skipping the planning across files: they are over 200 KB in total');
+  const under = await promptsOf({ totals: { bytes: 200 * 1024 } });
+  assert.equal(under.progress[0], 'Planning across 6 files');
+  // One batch is never planned, so there is nothing to say.
+  const progress = [];
+  await review([file('1.js')], fakeStage({}).stage, (line) => progress.push(line), { totals: { bytes: 300 * 1024 } });
+  assert.deepEqual(progress, ['Reviewing 1.js']);
+});
+
+test('a full review applies rules, security-only and the secrets scan to unchanged files', async (t) => {
+  const root = tempRepo(t, { 'old.js': `one\n${SECRET}\nthree\n`, [RULES]: 'FLAG-EVAL\n' });
+  commitAll(root, { 'new.js': 'x\n' });
+  const at = (line, category) => ({ ...finding('old.js', 'major', `leak ${SECRET}`), line, category });
+  const { stage, calls } = fakeStage({ generate: () => [at(2, 'security'), at(3, 'security'), at(3, 'bug')] });
+  let options;
+  const makeStage = (given) => ((options = given), stage);
+  const { findings, errors } = await reviewChanges(collectChanges(root, { full: true }), { securityOnly: true }, () => {}, makeStage);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.title]), [['old.js', 2, 'GitHub token'], ['old.js', 3, `leak ${REDACTED}`]]);
+  assert.ok(!JSON.stringify(findings).includes(SECRET));
+  assert.equal(options.guidance.rules, 'FLAG-EVAL\n');
+  assert.equal(calls.verify, 1);
+});
+
+test('--full reviews a clean repository, and says what it sends before the first request', (t) => {
+  const root = tempRepo(t, { 'a.js': `${'x'.repeat(1535)}\n`, 'b.js': 'one\n', 'yarn.lock': 'x\n' });
+  const findings = [finding('a.js', 'critical'), { ...finding('a.js'), category: 'security' }];
+  const human = runCli(root, ['--full', '--exclude', 'b.js'], { findings });
+  assert.equal(human.exit, 1);
+  assert.match(human.stderr, /^Full review: 1 file\(s\), 1\.5 KB, to send to the Claude API; 2 file\(s\) skipped\nReviewing a\.js\n/);
+  assert.match(human.stdout, /^2 finding\(s\) in 1 file\(s\)\.$/m);
+  const json = runCli(root, ['--full', '--json', '--security-only', '--sarif', 'out.sarif', '--fail-on', 'major'], { findings });
+  assert.equal(json.exit, 1);
+  assert.deepEqual(JSON.parse(json.stdout), { findings: [findings[1]], skipped: [{ path: 'yarn.lock', reason: 'generated' }], errors: [] });
+  assert.deepEqual(readSarif(root).results.map((r) => r.ruleId), ['opencant/security']);
+  assert.match(runCli(root, ['--full', '--exclude', '**']).stdout, /^No reviewable files\.$/m);
+  assert.doesNotMatch(runCli(root, []).stderr, /Full review/);
+});
+
+test('--full with --staged, --base or --github is a usage error', (t) => {
+  const { root, event } = pullRequest(t);
+  for (const args of [['--staged'], ['--base', 'base'], ['--github']]) {
+    const { exit, stdout, stderr, calls } = runCli(root, ['--full', ...args], { event, showSystem: true });
+    assert.equal(exit, 2);
+    assert.equal(stdout, '');
+    assert.equal(stderr, `opencant: --full and ${args[0]} cannot be used together\n`);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('--full --secrets-only scans every tracked file, from any directory, without the model', (t) => {
+  const root = tempRepo(t, { 'old.js': `one\n${SECRET}\n`, 'sub/a.js': 'one\n' });
+  commitAll(root, { 'sub/a.js': 'two\n' });
+  const run = (...args) => {
+    const result = runCli(path.join(root, 'sub'), ['--full', '--secrets-only', ...args], { findings: [finding('sub/a.js', 'critical')], showSystem: true });
+    assert.deepEqual(result.calls, []);
+    assert.match(result.stderr, /^Secrets scan only/);
+    assert.ok(!(result.stdout + result.stderr).includes(SECRET));
+    return result;
+  };
+  const found = run();
+  assert.equal(found.exit, 1);
+  assert.match(found.stdout, /^old\.js:2  CRITICAL  security  GitHub token\n[^]*\n1 finding\(s\) in the repository\.\n$/);
+  const json = JSON.parse(run('--json', '--sarif', path.join(root, 'out.sarif')).stdout);
+  assert.deepEqual(json, { findings: json.findings, skipped: [], errors: [] });
+  assert.deepEqual(json.findings.map((f) => [f.file, f.line]), [['old.js', 2]]);
+  assert.equal(readSarif(root).results.length, 1);
+  assert.equal(run('--exclude', 'old.js').exit, 0);
+});
+
+test('the whole-repository secrets scan does not read through a linked directory', async (t) => {
+  const root = tempRepo(t, { '.gitignore': 'private/\n', 'd/key': 'one\n' });
+  write(root, { 'private/key': `${SECRET}\n` });
+  fs.rmSync(path.join(root, 'd'), { recursive: true });
+  fs.symlinkSync(path.join(root, 'private'), path.join(root, 'd'), 'junction');
+  assert.deepEqual(await scanRepository(root), { findings: [], skipped: [{ path: 'd/key', reason: 'reached through a link' }] });
+});
+
+test('review runs at most 6 batches at a time, and keeps the order of the findings', async () => {
+  const files = Array.from({ length: 100 }, (_, i) => file(`${i}.js`));
+  let running = 0;
+  let most = 0;
+  const { stage: answer, calls } = fakeStage({
+    generate: (prompt) => {
+      const [, name] = prompt.match(/^\+\+\+ b\/(.+)$/m);
+      if (name === '10.js') throw new Error('boom');
+      // Same file, line and severity, so only the batch order decides.
+      return [{ ...finding(name), file: name, title: name }];
+    },
+  });
+  const stage = async (prompt, schema) => {
+    most = Math.max(most, ++running);
+    // Later batches answer sooner.
+    const first = Number(prompt.match(/^\+\+\+ b\/(\d+)/m)[1]);
+    await new Promise((done) => setTimeout(done, (100 - first) / 5));
+    try {
+      return await answer(prompt, schema);
+    } finally {
+      running--;
+    }
+  };
+  const { findings, errors } = await review(files, stage);
+  assert.equal(most, 6);
+  assert.deepEqual(calls, { plan: 1, generate: 20, verify: 19 });
+  assert.deepEqual(errors, ['review failed for 10.js, 11.js, 12.js, 13.js, 14.js: boom']);
+  const expected = Array.from({ length: 20 }, (_, i) => `${i * 5}.js`).filter((name) => name !== '10.js');
+  assert.deepEqual(findings.map((f) => f.title), expected.sort((a, b) => a.localeCompare(b)));
+});
+
+test('findings that sort equal keep the order of their batches, whichever finishes first', async () => {
+  const files = Array.from({ length: 40 }, () => file('same.js'));
+  let started = 0;
+  const stage = async (prompt, { properties }) => {
+    if (properties.hypotheses) return { hypotheses: [] };
+    if (properties.verdicts) return { verdicts: [{ index: 0, keep: true, reason: '' }] };
+    const batch = started++;
+    await new Promise((done) => setTimeout(done, (8 - batch) * 5));
+    return { findings: [finding('same.js', 'major', `batch ${batch}`)] };
+  };
+  const { findings } = await review(files, stage);
+  assert.deepEqual(findings.map((f) => f.title), Array.from({ length: 8 }, (_, i) => `batch ${i}`));
+});
+
+test('review starts no more batches once the login is rejected', async () => {
+  const files = Array.from({ length: 100 }, (_, i) => file(`${i}.js`));
+  let started = 0;
+  const err = new Anthropic.CredentialsError('none');
+  const stage = async (prompt, { properties }) => {
+    if (properties.hypotheses) return { hypotheses: [] };
+    if (++started === 1) throw err;
+    await new Promise((done) => setTimeout(done, 5));
+    return { findings: [] };
+  };
+  await assert.rejects(review(files, stage), err);
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(started, 6);
+});
+
+test('a batch holds at most 5 files and 250 KB of diff', async () => {
+  const KB = 1024;
+  const grouped = async (...sizes) => {
+    const groups = [];
+    // Two bytes per character, so that bytes are what counts.
+    const files = sizes.map((size, i) => ({ path: String(i), diff: 'é'.repeat(Math.floor(size / 2)) + 'x'.repeat(size % 2) }));
+    await review(files, fakeStage({}).stage, (line) => line.startsWith('Reviewing ') && groups.push(line.slice(10)));
+    return groups;
+  };
+  assert.deepEqual(await grouped(...Array(11).fill(50 * KB)), ['0, 1, 2, 3, 4', '5, 6, 7, 8, 9', '10']);
+  assert.deepEqual(await grouped(125 * KB, 125 * KB, 1), ['0, 1', '2']);
+  assert.deepEqual(await grouped(125 * KB, 125 * KB + 1, 1), ['0', '1, 2']);
+  assert.deepEqual(await grouped(1, 251 * KB, 1, 1), ['0', '1', '2, 3']);
+  assert.deepEqual(await grouped(), []);
 });

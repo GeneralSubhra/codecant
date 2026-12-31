@@ -2,3 +2,10 @@ node_modules/
 # CodeAnt research: third-party code and notes, never publish
 research/
 .env
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+*.vsix
+.pytest_cache/
