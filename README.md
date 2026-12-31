@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/openaunt.jpg" alt="OpenAunt" width="400"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/openaunt.png"><img src="docs/assets/openaunt.jpg" alt="OpenAunt" width="400"></picture></p>
 
 <h1 align="center">OpenAunt</h1>
 

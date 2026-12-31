@@ -278,12 +278,12 @@ class ServerTest(UiTestCase):
         self.assertIn("OpenAunt", page.text)
         for name, type in {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8", "favicon.svg": "image/svg+xml"}.items():
             self.assertEqual(d.raw("GET", f"/{name}").headers["Content-Type"], type)
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{d.origin}/logo.jpg", timeout=30) as logo:
-            self.assertEqual((logo.headers["Content-Type"], logo.read()), ("image/jpeg", (PROJECT / "openaunt/ui/public/logo.jpg").read_bytes()))
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{d.origin}/logo.png", timeout=30) as logo:
+            self.assertEqual((logo.headers["Content-Type"], logo.read()), ("image/png", (PROJECT / "openaunt/ui/public/logo.png").read_bytes()))
             self.assert_safe(logo)
-        self.assertEqual(set(ui_server.STATIC), {"/", "/app.js", "/style.css", "/favicon.svg", "/logo.jpg"})
-        self.assertEqual(page.text.count('src="/logo.jpg" alt="OpenAunt"'), 3)
-        for target in ["/../server.py", "/..%2fserver.py", "/%2e%2e/server.py", "/..\\server.py", "/server.py", "/public/index.html", "//index.html", "/index.html", "//", "//app.js", "//api/state", "/app.js/", "/__class__"]:
+        self.assertEqual(set(ui_server.STATIC), {"/", "/app.js", "/style.css", "/favicon.svg", "/logo.png"})
+        self.assertEqual(page.text.count('src="/logo.png" alt="OpenAunt"'), 3)
+        for target in ["/logo.jpg", "/../server.py", "/..%2fserver.py", "/%2e%2e/server.py", "/..\\server.py", "/server.py", "/public/index.html", "//index.html", "/index.html", "//", "//app.js", "//api/state", "/app.js/", "/__class__"]:
             self.assertEqual(d.raw("GET", target, {"X-OpenAunt-Token": d.token}).status, 404, target)
         self.assertEqual(d.raw("POST", "/").status, 405)
 

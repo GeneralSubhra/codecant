@@ -774,7 +774,7 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
-    "/logo.jpg": ("logo.jpg", "image/jpeg"),
+    "/logo.png": ("logo.png", "image/png"),
 }
 
 # Where GitHub sends the browser back to after a redirect login.
