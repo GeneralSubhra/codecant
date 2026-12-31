@@ -189,7 +189,7 @@ Environment variables:
 | --- | --- |
 | `ANTHROPIC_API_KEY` | the key for the Claude API; not needed after `ant auth login` |
 | `OPENAUNT_PROVIDER`, `OPENAUNT_MODEL`, `OPENAUNT_BASE_URL` | the provider, the model and the address for the command line, see [Choosing the AI model](#choosing-the-ai-model) |
-| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY`, `LITELLM_API_KEY`, `OPENAUNT_API_KEY` | the key of another provider, only when you choose it |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY`, `LITELLM_API_KEY`, `SARVAM_API_KEY`, `OPENAUNT_API_KEY` | the key of another provider, only when you choose it |
 | `ANTHROPIC_LOG` | the log level of the `anthropic` package; `debug` is lowered to `info`, because request bodies hold your code |
 | `OPENAUNT_HOME` | the data directory of the dashboard, instead of the one under `APPDATA` or `XDG_CONFIG_HOME` |
 | `GH_TOKEN`, `GITHUB_TOKEN` | a GitHub token that the dashboard uses if you choose it on the sign-in page; with `--github`, `GITHUB_TOKEN` posts the comments |
@@ -215,12 +215,12 @@ The AI review, the audit and the triage use Claude unless you choose another pro
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | the model |
 | Azure AI Foundry | `azure` | `AZURE_OPENAI_API_KEY` | the address, such as `https://<resource>.openai.azure.com/openai/v1`, and the name of your deployment as the model |
 | LiteLLM proxy | `litellm` | `LITELLM_API_KEY`, if the proxy asks for one | the address, such as `http://127.0.0.1:4000/v1`, and the model |
-| Sarvam | `sarvam` | `OPENAUNT_API_KEY` | the model |
+| Sarvam | `sarvam` | `SARVAM_API_KEY`, or `OPENAUNT_API_KEY` | the model |
 | Another OpenAI-compatible endpoint | `custom` | `OPENAUNT_API_KEY`, if it asks for one | the address and the model |
 
 - **OpenAI and Azure.** OpenAunt speaks the chat-completions API. The newest models of OpenAI may need another API that it does not speak yet: they refuse the tools that the review and the audit need. Some others accept tools only with the reasoning effort `none`. Claude models on Azure do not work here either.
 - **Gemini.** The terms of Google for unpaid use say that content is used to improve its products and that people may read it.
-- **Sarvam.** Its settings come from an incomplete reading of its documentation and are unverified.
+- **Sarvam.** OpenAunt uses its `/v2` API, as its documentation describes it. Only models that Sarvam marks as supporting tools can do the review.
 
 On the command line:
 
@@ -231,7 +231,7 @@ openaunt --provider litellm --base-url http://127.0.0.1:4000/v1 --model <model-i
 
 `OPENAUNT_PROVIDER`, `OPENAUNT_MODEL` and `OPENAUNT_BASE_URL` stand in for the options. When `--provider` names another provider than `OPENAUNT_PROVIDER`, the other two variables do not count.
 
-On the Profile page you choose from the models that the provider lists, or type the id of one that is not listed. There are two ways to give a key: the environment variable, set before the dashboard starts, or a key for the session, which stays in the memory of the dashboard and is lost when it stops. The dashboard never writes a key to disk and never shows it again. For Sarvam and for another endpoint you can name a different variable there.
+On the Profile page you choose from the models that the provider lists, or type the id of one that is not listed. There are two ways to give a key: the environment variable, set before the dashboard starts, or a key for the session, which stays in the memory of the dashboard and is lost when it stops. The dashboard never writes a key to disk and never shows it again. For another endpoint you can name a different variable there.
 
 "Test connection" sends one small request, which uses a few tokens of your account, and shows whether the model accepts tools and a JSON schema. A model that refuses tools cannot do the review or the audit. The triage works without them.
 

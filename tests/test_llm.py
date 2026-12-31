@@ -237,6 +237,32 @@ class TranslationTest(Case):
             connect("openai", "m", env={}).open()
         self.assertRegex(describe(raised.exception), r"\ANot signed in to GPT \(OpenAI\) at api\.openai\.com: there is no key\. .*OPENAI_API_KEY")
 
+    def test_sarvam(self):
+        client = connect("sarvam", "glm5.3", env={"SARVAM_API_KEY": KEY, "OPENAUNT_API_KEY": "other"}).open()
+        replies = [said({"hypotheses": []})[1], {"object": "list", "data": [{"id": "glm5.3", "context_length": 1, "supports_tools": True, "access": "standard"}]}]
+        asked = []
+
+        def answer(request, timeout):
+            asked.append(request)
+            response = io.BytesIO(json.dumps(replies.pop(0)).encode())
+            response.status, response.headers = 200, {}
+            return response
+
+        with mock.patch.object(client._opener, "open", answer):
+            client.send(model="glm5.3", system="S", messages=[], schema=PLAN, max_tokens=9, effort="")
+            self.assertEqual(client.models(), ["glm5.3"])
+        self.assertEqual([request.full_url for request in asked], ["https://api.sarvam.ai/v2/chat/completions", "https://api.sarvam.ai/v2/models"])
+        for request in asked:
+            self.assertEqual((request.get_header("Authorization"), request.get_header("Api-subscription-key")), (f"Bearer {KEY}", KEY))
+        self.assertEqual(json.loads(asked[0].data)["max_tokens"], 9)
+        # The variable of the version before this one, and one that a saved choice names.
+        self.assertEqual(connect("sarvam", "m", env={"OPENAUNT_API_KEY": KEY}).key, KEY)
+        self.assertEqual(connect("sarvam", "m", variable="MY_KEY", env={"MY_KEY": KEY}).key, KEY)
+        with self.assertRaisesRegex(BadCredentials, "set SARVAM_API_KEY to a key"):
+            connect("sarvam", "m", env={}).open()
+        with mock.patch.dict(os.environ, {"SARVAM_API_KEY": KEY}):
+            self.assertNotIn("SARVAM_API_KEY", git_environment())
+
     def test_the_effort_is_sent_only_when_the_user_chose_one(self):
         for effort in ["", "none", "high"]:
             _, _, request = self.ask(said({"hypotheses": []}), id="openai", effort=effort)

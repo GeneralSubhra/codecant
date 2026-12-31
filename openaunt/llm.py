@@ -106,11 +106,10 @@ PROVIDERS = {
         ),
         # Section 6: header, variable, list. The token limit is assumed.
         Provider("litellm", "LiteLLM proxy", example="http://127.0.0.1:4000/v1", variable="LITELLM_API_KEY", needs_key=False, note="The proxy decides where your code goes next."),
-        # Section 7, a condensed reading: address, both headers, token limit. It has no name for the variable, no list of models and no errors.
+        # From the documentation of /v2: address, both headers, token limit, tools, list. /v1 is the legacy path, with fewer models.
         Provider(
-            "sarvam", "Sarvam", "https://api.sarvam.ai/v1", headers=(("Authorization", "Bearer {}"), ("api-subscription-key", "{}")),
-            lists_models=False, no_list="How Sarvam lists its models was not found in its documentation, so type the id.",
-            note="These settings come from an incomplete reading of the documentation of Sarvam and are unverified.",
+            "sarvam", "Sarvam", "https://api.sarvam.ai/v2", variable="SARVAM_API_KEY", headers=(("Authorization", "Bearer {}"), ("api-subscription-key", "{}")),
+            note="These settings follow the documentation of Sarvam for /v2. Only models that Sarvam marks as supporting tools can do the review.",
         ),
         # All of it is assumed.
         Provider("custom", "Another OpenAI-compatible endpoint", example="https://llm.example.com/v1", needs_key=False),
@@ -356,7 +355,8 @@ def connect(
     if effort:
         _one_of("the effort", effort, chosen.efforts)
     if variable:
-        if chosen.variable != OWN_VARIABLE:
+        # A choice for Sarvam that was saved earlier can name one.
+        if chosen.variable != OWN_VARIABLE and provider != "sarvam":
             raise ValueError(f"the variable of the key for {chosen.label} is always {chosen.variable}")
         if not isinstance(variable, str) or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", variable):
             raise ValueError("the name of an environment variable has only letters, digits and _")
@@ -366,6 +366,9 @@ def connect(
         address = check_address(address)
     # For Claude the SDK reads the environment itself.
     found = None if provider == "anthropic" else (legacy.variable(variable, env) or "").strip()
+    # What users of Sarvam were told to set before it had a variable of its own.
+    if provider == "sarvam" and not found:
+        found = (legacy.variable(OWN_VARIABLE, env) or "").strip()
     try:
         key = check_key(key or found) if key or found else None
     except ValueError:

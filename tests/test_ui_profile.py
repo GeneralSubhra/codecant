@@ -67,7 +67,7 @@ class ChoiceTest(ProfileTestCase):
         self.assertEqual([p["id"] for p in profile["providers"]], ["anthropic", "openai", "gemini", "openrouter", "azure", "litellm", "sarvam", "custom"])
         self.assertEqual({p["id"] for p in profile["providers"] if p["suggestions"]}, {"anthropic"})
         self.assertEqual({p["id"] for p in profile["providers"] if p["needsAddress"]}, {"azure", "litellm", "custom"})
-        self.assertEqual({p["id"] for p in profile["providers"] if not p["listsModels"]}, {"azure", "sarvam"})
+        self.assertEqual({p["id"] for p in profile["providers"] if not p["listsModels"]}, {"azure"})
         state = d.get("/state")
         self.assertEqual(state["ai"], {"provider": "anthropic", "label": "Claude (Anthropic)", "host": "api.anthropic.com", "model": "claude-sonnet-5-6", "effort": "medium", "tools": "unknown"})
         self.assertFalse(state["hasApiKey"])
