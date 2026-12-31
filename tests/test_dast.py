@@ -999,8 +999,9 @@ class LocalTest(unittest.TestCase):
             start = time.monotonic()
             result = check_site("http://127.0.0.1", True)
         self.assertLess(time.monotonic() - start, 3)
-        self.assertEqual(len(result["requests"]), 1)
-        self.assertIn("was not requested", result["errors"][1])
+        # The timer of a socket can end just before the deadline. Then a second request starts, and ends with it.
+        self.assertLessEqual(len(result["requests"]), 2)
+        self.assertIn("was not requested", " ".join(result["errors"]))
 
     def test_malformed_responses(self):
         ok = b"HTTP/1.1 200 OK\r\n"

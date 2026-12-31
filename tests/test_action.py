@@ -180,3 +180,10 @@ class ActionTest(unittest.TestCase):
         self.assertLess(review.index(refusal), review.index('"$launcher"'))
         self.assertLess(review.index('"$launcher"'), review.index('echo "sarif-written=true" >> "$GITHUB_OUTPUT"'))
         self.assertIn('--base "refs/remotes/origin/$BASE_REF" --github', review)
+
+
+class TestWorkflowTest(unittest.TestCase):
+    def test_every_test_file_is_in_exactly_one_part(self):
+        parts = re.search(r"^ +tests: \[(.*)\]$", (ROOT / ".github/workflows/tests.yml").read_text("utf-8"), re.M)[1]
+        found = [file.name for pattern in re.findall("'([^']+)'", parts) for file in (ROOT / "tests").glob(pattern)]
+        self.assertEqual(sorted(found), sorted(file.name for file in (ROOT / "tests").glob("test*.py")))
