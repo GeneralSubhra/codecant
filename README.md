@@ -29,9 +29,9 @@
 
 ## Why OpenAunt
 
-- **Useful without an API key.** Secrets, static analysis, vulnerable dependencies, licences, infrastructure files, cryptography, complexity, duplicates and dead code are checked by built-in scanners. No account is needed.
-- **AI review when you want it.** A Claude model reviews your changes, a pull request or the whole repository with your own key, and checks each finding a second time before you see it.
-- **Runs on your computer.** The built-in scanners read your code locally, and there is no telemetry. Only the AI features send code, to the Claude API. [What leaves your machine](#what-leaves-your-machine) has the details.
+- **Useful without an API key.** Secrets, static analysis, vulnerable dependencies, licences, infrastructure files, cryptography, antipatterns, complexity, duplicates, dead code and missing documentation are checked by built-in scanners. No account is needed.
+- **AI review when you want it.** A model reviews your changes, a pull request or the whole repository with your own key, and checks each finding a second time before you see it. It is Claude unless you [choose another provider](#choosing-the-ai-model).
+- **Runs on your computer.** The built-in scanners read your code locally, and there is no telemetry. Only the AI features send code, to the provider of the model. [What leaves your machine](#what-leaves-your-machine) has the details.
 - **One place for all findings.** A ranked hotlist, quality gates, reports, and SBOM and CBOM export across your repositories.
 - **It does not change your code**, and it says what it [cannot do](#limits).
 
@@ -50,7 +50,7 @@ If it finds something useful, a star helps other people find the project.
 
 ![The report of a full scan, with a card for each kind of finding](docs/images/scan.png)
 
-Both pictures show a small made-up project with planted problems.
+Both pictures show a small made-up project with planted problems. They were taken before the application got its present name, so they show the earlier name and logo, and some pages have changed since.
 
 </details>
 
@@ -68,7 +68,7 @@ This puts `openaunt` on your PATH. `python -m openaunt` does the same. The only 
 
 The tool is written in Python. The earlier Node implementation in `src/` is being retired.
 
-The parts that use the model need a sign-in to the Claude API:
+The parts that use the model need a sign-in to the Claude API, or the key of [another provider](#choosing-the-ai-model):
 
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
@@ -140,16 +140,16 @@ The data is stored in `%APPDATA%\openaunt` on Windows and in `$XDG_CONFIG_HOME/o
 - **Secrets** (command line, Action, dashboard). Finds thirteen kinds of keys and tokens by their form, without the model. It does not look for passwords in general and does not search the git history. See [Secrets](#secrets).
 - **Static analysis** (dashboard). About 30 rules for risky code in Python, JavaScript and TypeScript, such as commands and SQL built from variables, unsafe deserialisation and certificate checks that are turned off. Each rule looks for a pattern within one file and does not follow data from file to file, so many findings are debatable.
 - **Infrastructure files** (dashboard). Rules for Dockerfiles, Compose files, Kubernetes manifests, Terraform files and GitHub Actions workflows, such as privileged containers and ports open to the internet. It reads the files only. It does not connect to a cloud account or a cluster.
-- **Dependencies and licences** (dashboard). Looks up the packages in `package-lock.json`, `poetry.lock`, `uv.lock`, `Pipfile.lock` and `requirements*.txt` (exact versions only) at OSV.dev for known vulnerabilities and malicious packages. Other lock files are not read. It rates each vulnerable package, and shows what brings it in where the lock file records that, see [Full scan](#full-scan). It lists copyleft and unknown licences, but only from `package-lock.json`, because the Python files record none. With "Resolve unpinned Python requirements", off by default, it also covers Python requirements without an exact version, as their newest matching release of the day of the scan, and reads the licences of Python packages, unless a file in the repository names another package index.
+- **Dependencies and licences** (dashboard). Looks up the packages in `package-lock.json`, `poetry.lock`, `uv.lock`, `Pipfile.lock` and `requirements*.txt` (exact versions only, unless you switch on what follows) at OSV.dev for known vulnerabilities and malicious packages. Other lock files are not read. It rates each vulnerable package, and shows what brings it in where the lock file records that, see [Full scan](#full-scan). It lists copyleft and unknown licences, but only from `package-lock.json`, because the Python files record none. With "Resolve unpinned Python requirements", off by default, it also covers Python requirements without an exact version and the packages that these need in turn, as their newest matching releases of the day of the scan, and reads the licences of Python packages, unless a file in the repository names another package index.
 - **Cryptography** (dashboard). An inventory of the algorithms, protocols, certificates and keys in Python, JavaScript and TypeScript code and in key files, rated by what to fix now and what to migrate later because of quantum computers. It knows common libraries only.
 - **SBOM and CBOM** (dashboard). Exports the packages of a repository as CycloneDX 1.5 and its cryptography as CycloneDX 1.6. They hold what the two scanners above found, no more.
-- **Antipatterns** (dashboard). 30 fixed rules for bad practices, half for Python and half for JavaScript and TypeScript, such as a bare `except`, a mutable default argument or an empty `catch` block. They are about quality, not security. Test files and `migrations/` folders are left out. An `openaunt: ignore` comment that names rule ids silences only those rules, an unknown id silences nothing and is listed among the skipped items, and `console.log` is reported only in browser code.
-- **Complexity, duplicates, dead code, documentation** (dashboard). In Python, JavaScript and TypeScript: functions with a cognitive complexity over 15, and separately those of more than 150 lines; unused code; and missing documentation, that is on Python functions, methods and classes of 8 lines or more, private and nested ones included, and on named JavaScript functions of 12 lines or more and exported classes. In these, HTML, YAML, CSS and some other languages: repeated blocks of 10 lines or more, with their lines counted once for each block and over all copies. All four leave out test files. Dead code can be a false match where names are used dynamically.
+- **Antipatterns** (dashboard). 53 fixed rules for bad practices, 22 for Python and 31 for JavaScript and TypeScript, such as a bare `except`, a mutable default argument, an empty `catch` block or a conditional expression inside another. They are about quality, not security, and some name a place to look at and not a defect, such as `await` in a loop. Test files and `migrations/` folders are left out. An `openaunt: ignore` comment that names rule ids silences only those rules, an unknown id silences nothing and is listed among the skipped items, and `console.log` is reported only in browser code.
+- **Complexity, duplicates, dead code, documentation** (dashboard). In Python, JavaScript and TypeScript: functions with a cognitive complexity over 15, and separately the others of more than 150 lines; unused imports, variables and private functions, and code that is never reached; and missing documentation, that is on Python functions, methods and classes of 8 lines or more, private and nested ones included, and on named JavaScript functions of 12 lines or more and exported classes. In these, HTML, YAML, CSS and some other languages: repeated blocks of 10 lines or more, with their lines counted once for each block and over all copies. All four leave out test files. Dead code can be a false match where names are used dynamically.
 - **Coverage and quality gates** (dashboard). Reads the coverage report of your test tool, and passes or fails each full scan by conditions that you set. It does not run your tests, and a failed gate blocks nothing outside the dashboard.
 - **AI security audit** (dashboard, "Pentest"). The model maps where input enters the application, traces attack paths from there and tries to refute each candidate. It only reads source code: nothing is run or attacked. It stops at a limit that you set, from 40 to 150 requests and 100 by default. An audit that did not get to everything is marked as partial. It can miss things and be wrong.
 - **Passive web checks** (dashboard, "DAST"). At most six plain requests to a site whose ownership you have verified. They check TLS, headers, cookies, the front page and `security.txt`. They do not crawl or sign in, and never test whether a weakness can be exploited.
 - **Domain discovery** (command line, `openaunt recon`; dashboard, "DAST"). Lists the public hosts of a domain, its DNS records, email authentication, providers and technologies, with the passive web check for up to 15 hosts. The dashboard requires a DNS record at the domain, see [DAST](#dast). The command requires only `--authorized`, your statement that you own the domain or may assess it, which is not verified.
-- **Assessment reports** (dashboard). Combine the newest audits, scans and web checks, and a discovery if you choose one, in one report, with CWE and OWASP categories, a grade and the history of each finding. See [Assessment reports](#assessment-reports). The table for SOC 2 and ISO/IEC 27001 is indicative: it is made from the classes of the findings, tests no control and is not an audit opinion.
+- **Assessment reports** (dashboard). Combine the newest audits, scans and web checks, and a discovery if you choose one, in one report, with CWE and OWASP categories, a grade and the history of each finding. They say what the grade rests on and what was not examined. See [Assessment reports](#assessment-reports). The table for SOC 2 and ISO/IEC 27001 is indicative: it is made from the classes of the findings, tests no control and is not an audit opinion.
 - **AI triage** (dashboard). The model labels the findings of static analysis, infrastructure files and dead code in the newest scan as real, a likely false positive or uncertain, and gives a reason. The label is only advice, see [AI triage](#ai-triage).
 
 The scanners also run without the dashboard as `python -m openaunt.scanners <path>`. That command is temporary. By default it sends the names and versions of packages to OSV.dev; `--offline` turns that off.
@@ -177,11 +177,11 @@ About secrets and private files:
 - The GitHub token of the dashboard stays in the memory of the server. It is sent to GitHub only, and is never written to disk or given to the browser page.
 - Gitignored files are never read. A file that is committed to git is not treated as ignored, even if it matches `.gitignore`.
 
-The default model is `claude-sonnet-5-6`. `--model` changes the model. If the model declines a request for safety reasons, the API can answer it with a fallback model.
+The default model is `claude-sonnet-5-6`. `--model` changes it on the command line, and the Profile page in the dashboard. If a Claude model declines a request for safety reasons, the Claude API can answer it with a fallback model, except for Claude Haiku.
 
 ## Configuration
 
-In a repository: the [rules and learnings](#rules-and-learnings) in `.openaunt/rules.md` and `.openaunt/learnings.md`. The command line has no other configuration file, so everything else is an option, such as `--exclude`.
+In a repository: the [rules and learnings](#rules-and-learnings) in `.openaunt/rules.md` and `.openaunt/learnings.md`. The command line has no other configuration file: everything else is an option, such as `--exclude`, or one of the variables below.
 
 In the dashboard, for each repository: files to exclude, security findings only, whether a full scan includes the AI review, the OSV.dev lookup and the resolving of unpinned Python requirements, the coverage target and the quality gates. The command line does not use these.
 
@@ -190,6 +190,8 @@ Environment variables:
 | Variable | Meaning |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | the key for the Claude API; not needed after `ant auth login` |
+| `OPENAUNT_PROVIDER`, `OPENAUNT_MODEL`, `OPENAUNT_BASE_URL` | the provider, the model and the address for the command line, see [Choosing the AI model](#choosing-the-ai-model) |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY`, `LITELLM_API_KEY`, `OPENAUNT_API_KEY` | the key of another provider, only when you choose it |
 | `ANTHROPIC_LOG` | the log level of the `anthropic` package; `debug` is lowered to `info`, because request bodies hold your code |
 | `OPENAUNT_HOME` | the data directory of the dashboard, instead of the one under `APPDATA` or `XDG_CONFIG_HOME` |
 | `GH_TOKEN`, `GITHUB_TOKEN` | a GitHub token that the dashboard uses if you choose it on the sign-in page; with `--github`, `GITHUB_TOKEN` posts the comments |
@@ -254,8 +256,9 @@ openaunt --secrets-only       # only the secrets scan: no model, API key or netw
 openaunt --json               # one JSON document on stdout: {findings, skipped, errors}
 openaunt --sarif ../out.sarif # also write the findings to a file as SARIF 2.1.0
 openaunt --fail-on major      # exit 1 on major or critical findings (default: critical)
-openaunt --effort high        # low, medium (default), high, xhigh or max
-openaunt --model <model-id>   # use another Claude model
+openaunt --effort high        # low, medium (default), high, xhigh or max; for other providers none, low, medium or high
+openaunt --model <model-id>   # use another model of the provider
+openaunt --provider <name>    # use another provider, with --model and for some --base-url: see Choosing the AI model
 openaunt --help               # show the help
 
 # Used by the Action: post the review to the pull request of the current GitHub Actions run.
@@ -269,7 +272,7 @@ openaunt recon example.com --authorized  # discovery and front-page checks of a 
 openaunt ui --port 0                     # the dashboard, on any free port
 ```
 
-`--full` reviews every file as it is in the last commit. Uncommitted changes and untracked files are not part of it. It sends the reviewed files to the Claude API and costs accordingly: up to 200 files and 1.5 MB of content. Before the first request it prints how many files and how much content that is. In a repository over these limits, source code goes first, then the other text files, each in path order, and the rest is listed as skipped.
+`--full` reviews every file as it is in the last commit. Uncommitted changes and untracked files are not part of it. It sends the reviewed files to the provider of the model and costs accordingly: up to 200 files and 1.5 MB of content. Before the first request it prints how many files and how much content that is. In a repository over these limits, source code goes first, then the other text files, each in path order, and the rest is listed as skipped.
 
 With `--secrets-only`, `--full` scans every tracked file for secrets without the model. It reads the files as they are on disk, including uncommitted edits. The two limits do not apply, but files over 1 MB are skipped. The first 500 skipped files are listed, and `--json` then gives the number of others as `skippedMore`.
 
@@ -327,16 +330,18 @@ Open a check in the **Check history** of the site for request timings, checks th
 
 ### Assessment reports
 
-Under **Reports**, select one repository or site, all of them, or exclude either source. You can add a finished discovery that the dashboard ran. The JSON result of `openaunt recon` cannot be attached. The web checks in a discovery are shown in the report, but do not count as its findings. Download a report as HTML, JSON or Excel. The Excel workbook includes Summary, Findings, History, Requests and Coverage sheets. Open the HTML in a browser to print or save a PDF.
+Under **Reports**, select one repository or site, all of them, or exclude either source. You can add a finished discovery that the dashboard ran. The JSON result of `openaunt recon` cannot be attached. What a discovery found counts as evidence like the rest: the web checks of its hosts, and weak or missing SPF, DKIM and DMARC records, are findings of the report. Findings in test code count here too. Download a report as HTML, JSON or Excel. The Excel workbook has the sheets Summary, Findings, History, Requests, Rules, Hosts, Email and Coverage. Open the HTML in a browser to print or save a PDF.
 
 Each finding has a status, from this report and the earlier ones with the same name, scope label and selection:
 
 - Open: it is in the newest results.
 - Reopened: it was found again after it had been fixed.
-- Fixed: the rule of a scanner or a web check was evaluated again and did not report it.
+- Fixed: the rule of a scanner, a web check or the email records was evaluated again and did not report it.
 - Unverified: it is not in the newest results, but nothing shows that it is gone. Findings of the AI audit and the AI review never become fixed automatically, because a model that does not report something again proves nothing. They count as unverified until you set them aside, which means dismissing them or marking them as false positives.
 
-The grade, from A to F, follows from the number and the severity of the findings that are open or unverified. Findings that you set aside are listed separately and do not count, nor do unverified ones that had been fixed before. There is no grade when nothing was examined. Findings of web checks cannot be set aside.
+The grade, from A to F, follows from the number and the severity of the findings that are open or unverified. Findings that you set aside are listed separately and do not count, nor do unverified ones that had been fixed before. There is no grade when no repository or site was examined: email records alone give none. Findings of web checks and of email records cannot be set aside.
+
+Before the grade, the report says what it rests on: which repositories were audited or scanned, which sites were checked, and what was partial or failed. What was not examined is shown as that, not as zero findings. The report comes from reading code, public records and a few plain requests. Nothing in it was tested by attack, so it is no penetration test, and no finding is claimed to be exploitable.
 
 ### Engineering metrics
 
@@ -382,12 +387,13 @@ Use unique deployment IDs and timestamps with time zones. Mark a production chan
 - Findings (`#/findings`, not in the menu): the current findings of all repositories, by kind, the most severe first.
 - Reports: made on your computer from what is stored.
   - Issues fixed over time: what is new, back, fixed or no longer reported between the stored full scans of your repositories. What a scan could not examine again does not count as fixed.
-  - Security dashboard: one repository in its newest scan, with its newest audit and web checks.
+  - Security dashboard: one repository in the newest scan of its tracked branch, with its newest audit and web checks.
   - Quality dashboard: complexity, duplicates, dead code, documentation and antipatterns of all repositories side by side.
   - Report catalogue: every document that you can download or print, such as the current findings as HTML or Markdown.
   - Security assessment: described above.
 - IDE: how to try the [editor extension](#the-editor-extension), and a git hook that looks for secrets before each commit. The page installs nothing.
 - Pentest, Cloud security, DAST, Engineering metrics: described above.
+- Profile: the provider, the model and the key of the AI features, and a test of the connection. See [Choosing the AI model](#choosing-the-ai-model).
 - Settings: the version, the data directory, the defaults and the GitHub connection, with a button to sign out or in.
 
 Current findings are those of the latest completed full scan of the [tracked branch](#full-scan), and what later reviews and secrets scans of that branch added. Reviews of pull requests are on the board of pull requests only. Without a full scan they are those of the latest completed review and of a secrets scan after it. Findings that you dismissed or marked as false positives are not among them. The code shown with a finding is the file as it is now.
@@ -414,7 +420,7 @@ It shows the latest scan, the list of all scans and the button "Start new scan".
 
 - "Include the AI review" sends every tracked file as it is in the latest commit, without uncommitted changes, to the provider of the model you [chose](#choosing-the-ai-model), and costs accordingly. The model can read other files of the repository as well. It takes at most 200 files and 1.5 MB, source code first. Files over that, binary files, lockfiles, generated files and files over about 200 KB are skipped. The dialog shows the numbers and the review settings before anything is sent. Without this switch a scan needs no API key.
 - "Check dependencies against OSV.dev" sends the names and versions of the packages in the lock files to OSV.dev. Without it no known vulnerabilities are found.
-- "Resolve unpinned Python requirements", off by default, resolves the project's Python requirements without an exact version, and follows the requirements that those packages declare, to the newest matching releases of that day. It does so for CPython on 64-bit Linux, in the version that `requires-python` or `.python-version` declares, or else 3.13; the scan says which. The result is what a new installation there would most likely get, not what is deployed, and packages that a lock or compiled file pins keep that version. It sends the names and versions of all those packages to pypi.org, with at most 600 requests in a scan, and is skipped when a file in the repository names another package index; see [What leaves your machine](#what-leaves-your-machine) before you use it with private packages.
+- "Resolve unpinned Python requirements", off by default, resolves the project's Python requirements without an exact version, and follows the requirements that those packages declare, to the newest matching releases of that day. It does so for CPython on 64-bit Linux, in the version that `requires-python` or `.python-version` declares, or else 3.13; the scan says which. The result is what a new installation there would most likely get, not what is deployed, and packages that a lock or compiled file pins keep that version. It takes the newest version that fits and does not go back to try older sets, as pip does, so some versions can differ from those that pip installs. Packages whose requirements exclude each other are listed under "Requirements conflicts". It sends the names and versions of all those packages to pypi.org, with at most 600 requests in a scan, and is skipped when a file in the repository names another package index; see [What leaves your machine](#what-leaves-your-machine) before you use it with private packages.
 
 A scan can be of any branch, which you choose when you start it. For a GitHub repository it downloads or updates the copy of that branch first; copies of the five branches used last are kept beside the one of the default branch. In a local folder the branch that is checked out is scanned as it is on disk, with uncommitted changes. Any other branch is scanned from its committed files, which are exported to the data directory for as long as the scan runs. Your working tree, index, branches and `.git` are not touched.
 
@@ -494,7 +500,7 @@ The status of a pull request:
 
 The list has only repositories you have opened, with at most 100 open pull requests of each. GitHub is asked about each repository at most once a minute, or every five minutes when you are not signed in, so a change can take that long to appear.
 
-The dashboard never writes to GitHub. Removing a repository deletes the copy, and its past runs stay.
+The dashboard never writes to GitHub. Removing a repository deletes its copies, and its past runs stay.
 
 Downloads use the token of your GitHub session. Without a session, only public repositories can be downloaded. The credentials that git has stored for you are not used. The token is not written to the copy. A `.netrc` file or an `http.extraHeader` in your own git configuration still applies, because git reads those itself.
 
@@ -608,8 +614,9 @@ If part of the review failed and there is also a finding at or above `--fail-on`
 
 What has not been verified, and what does not exist:
 
-- The tests run on Linux, macOS and Windows with Python 3.12, and on Linux with Python 3.11. Other versions of Python have not been verified. Apart from the tests, the dashboard has been used on Windows only.
-- The GitHub Action in its Python form has only run on small pull requests to this repository, on `ubuntu-24.04`. `ubuntu-latest` has a newer Python than it accepts.
+- Before the application got its present name, its tests ran on Linux, macOS and Windows with Python 3.12, and on Linux with Python 3.11. What came with the new name and since has been tested on Windows with Python 3.12 only: the choice of the provider, scans of any branch, indirect Python packages, the new quality rules, test code shown apart and the changes to the reports. Other versions of Python have not been verified. Apart from the tests, the dashboard has been used on Windows only.
+- The GitHub Action in its Python form has only run under the earlier name, on small pull requests to this repository, on `ubuntu-24.04`. It has not run under the new name. `ubuntu-latest` has a newer Python than it accepts.
+- No provider of models other than Claude has been tried, only stand-ins.
 - The editor extension has not been run in a real editor.
 - No real domain discovery has been run.
 - Signing in to GitHub has been tested in the Python dashboard only with a stand-in for GitHub.
@@ -625,9 +632,10 @@ python -m pip install -e .
 python -m unittest discover -s tests
 ```
 
-The tests need no API key. Where a test needs the Claude API or GitHub, it uses a local stand-in.
+The tests need no API key. Where a test needs a provider of models or GitHub, it uses a local stand-in. The whole suite can take more than half an hour; `-p test_cvss.py` runs one file.
 
 - `openaunt/cli.py`: the command line. `gitdiff.py` collects the changes, `review.py` runs the review, `tools.py` has what the model may read, `secretscan.py`, `sarif.py` and `github.py` the secrets scan, the SARIF output and the pull request comments.
+- `openaunt/llm.py` and `chat.py`: the providers of models. `legacy.py`: the names from before the application was renamed, which still work.
 - `openaunt/scanners/`: the scanners that work without the model.
 - `openaunt/audit.py`, `triage.py`, `dast.py`, `recon.py`, `coverage.py`, `cvss.py`, `assessment.py`: the security audit, the triage, the web checks, the discovery, the coverage reports, the CVSS scores and the assessment reports.
 - `openaunt/ui/`: the dashboard. `server.py` starts with a description of its API, and `public/` has the page.
