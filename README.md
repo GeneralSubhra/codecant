@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/openaunt.png" alt="OpenAunt" width="400"></h1>
+<h1 align="center"><img src="docs/assets/openaunt-wordmark.png" alt="OpenAunt" width="360"></h1>
 
 <p align="center"><em>Your coding aunt reviews your code and judges everything.</em></p>
 
