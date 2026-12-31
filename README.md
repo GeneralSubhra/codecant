@@ -25,7 +25,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-![The OpenAunt dashboard: open findings, vulnerable packages and the most urgent problems of a demo project](docs/images/overview.png)
+![The Overview page of the OpenAunt dashboard: the open findings, vulnerable packages, failed quality gate and most urgent problems of a demo project](docs/images/overview.png)
 
 ## Why OpenAunt
 
@@ -48,9 +48,9 @@ If it finds something useful, a star helps other people find the project.
 <details>
 <summary>A scan report</summary>
 
-![The report of a full scan, with a card for each kind of finding](docs/images/scan.png)
+![The report of a full scan: the quality gates that failed, the totals, and a card for each kind of finding](docs/images/scan.png)
 
-Both pictures show a small made-up project with planted problems. They were taken before the application got its present name, so they show the earlier name and logo, and some pages have changed since.
+Both pictures show a small made-up project with planted problems.
 
 </details>
 
