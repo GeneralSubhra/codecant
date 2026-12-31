@@ -33,18 +33,12 @@ requirements*.txt               of pip-compile and uv: the source that "# via"  
 
 With a PackageIndex, which is off by default, Python requirements without an exact version, in requirements*.txt and in the
 lists of a pyproject.toml without a lock file, count as the newest matching release. Such a package is related as the pinned ones of its file and has
-`resolved`: {"from": the requirement, "how", "on": the day, "target": the environment}, with "markerIgnored": true when it, or another requirement for the
+`resolved`: {"from": the requirement, "how", "on": the day}, with "markerIgnored": true when it, or another requirement for the
 same package, has an environment marker that was not evaluated. Its version is not from a lock file. When any file of the
 repository has an exact version of the package, that one counts instead. The licences of Python packages are read as well.
 
-What the packages of a pyproject.toml without a lock file, or of a requirements file that a person wrote, need in turn is then
-followed too: see _Walk. These are transitive, with a path of requirements that the package index declares, and `resolved` has
-the texts of the requirements that selected the version. That is what a new installation in the target environment would most
-likely get on that day, not what is deployed. `conflict` is {"why", "requirements": [{"requirement", "by"}], "more"}, about
-requirements that the version does not satisfy. When no version satisfies all of them it is "", which is not looked up.
-
-What leaves the machine for that: the names of all these Python packages, and the versions of those that are pinned or were
-chosen, one GET request for each name and for each version, to INDEX_HOST and no other host. Nothing at all is sent when a file of the repository names
+What leaves the machine for that: the names of these Python packages, with the versions of the pinned ones, one GET request
+for each name or pinned version, to INDEX_HOST and no other host. Nothing at all is sent when a file of the repository names
 another package index or has settings for one: see _Repository. Nor are packages that the files say are from elsewhere. Without
 a PackageIndex none of this is sent. What a look-up of known vulnerabilities sends is separate, see scan_dependencies().
 
@@ -164,8 +158,6 @@ class Package:
     # Only with a PackageIndex: where the version is from when no file has it, and the field that the licence is from.
     resolved: dict | None = None
     licence_source: str | None = None
-    # The requirements that its version does not satisfy.
-    conflict: dict | None = None
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -1094,16 +1086,14 @@ def _relation_fields(package: Package) -> dict:
         # Of a package that is not in the results the version can be a URL, with a password in it.
         return [{"name": clean(name, MAX_NAME), "version": version if version and len(version) <= MAX_VERSION and VERSION.fullmatch(version) else None} for name, version, _ in nodes]
 
-    of_version = {name: value for name, value in (("resolved", package.resolved), ("conflict", package.conflict)) if value}
     if not package.path:
-        return {"relation": package.relation, **({"relationBasis": package.relation_basis} if package.relation_basis else {}), **of_version}
+        return {"relation": package.relation, **({"relationBasis": package.relation_basis} if package.relation_basis else {}), **({"resolved": package.resolved} if package.resolved else {})}
     return {
         "relation": package.relation,
         "introducedBy": shown(package.introduced_by),
         "introducedByMore": package.introduced_by_more,
         "path": shown(package.path),
         "pathMore": package.path_more,
-        **of_version,
     }
 
 
@@ -1335,8 +1325,6 @@ def _vulnerability(file: str, package: Package, group: set[str], unread: bool, a
         body.append(f"Also known as {clean(', '.join(names[1:]), 300)}.")
     if package.dev:
         body.append("This is a development dependency.")
-    if package.resolved and package.resolved["how"] == FOLLOWED_HOW:
-        body.append(f"No file of the project pins this version. It is the one that a new installation for {package.resolved['target']} would most likely get on {package.resolved['on']}.")
     return {
         "file": file,
         "line": package.line,
@@ -1425,15 +1413,14 @@ def _licence_finding(file: str, package: Package, problem: str) -> dict:
 # The package index
 
 INDEX_HOST = "pypi.org"
-# Requests in one scan, for named and indirect packages together.
-MAX_INDEX_PACKAGES = 600
+MAX_INDEX_PACKAGES = 300
 # Of one request, from the look-up of the name to the last byte.
 INDEX_TIMEOUT = 10
 # The largest answers list every file of some thousand releases: that of boto3, with 2,187, had 3.4 MB in December 2026.
 MAX_INDEX_BYTES = 5 * MEGABYTE
 MAX_IN_FLIGHT = 8
 # Of the whole resolution step.
-INDEX_DEADLINE = 300
+INDEX_DEADLINE = 180
 # Of one package, and of all in one scan, for the memory they take.
 MAX_RELEASES = 20_000
 MAX_KEPT_RELEASES = 500_000
@@ -1449,24 +1436,6 @@ MAX_CLASSIFIERS = 500
 # Of the packages that one note is about.
 MAX_NAMED = 5
 RESOLVED_HOW = "newest matching release on the package index"
-FOLLOWED_HOW = "newest matching release, following requirements declared on the package index"
-
-# The environment for which requirements are followed, on Linux. The version of Python is for a project that declares none.
-DEFAULT_PYTHON = "3.13"
-MACHINE = "x86_64"
-# Of indirect packages, counted from those that the project names.
-MAX_DEPTH = 12
-# Requirements in the metadata of one package, and of all in one scan. That of apache-airflow had 263 in December 2026.
-MAX_DECLARED = 1000
-MAX_KEPT_DECLARED = 100_000
-MAX_EXTRAS = 100
-# Requirements looked at in one scan, where each extra of a package counts again.
-MAX_FOLLOW_STEPS = 200_000
-# Of parentheses in a marker.
-MAX_NESTING = 50
-# Requirements that are listed for one conflict.
-MAX_CONFLICTS = 20
-MAX_SHOWN_REQUIREMENT = 200
 
 IS_EDITABLE = "it is an editable install"
 IS_ELSEWHERE = "it points at an address, a path or a version control system"
@@ -1485,33 +1454,17 @@ TOO_LATE = f"the limit for all requests to the package index is {INDEX_DEADLINE}
 TOO_MANY_RELEASES = f"the limit is {MAX_KEPT_RELEASES} releases in one scan"
 HAS_EPOCH = "it has releases with an epoch in their version, which is not compared"
 MALFORMED_ANSWER = "the answer of the package index could not be used"
-NO_MATCH = "no final release that is not yanked satisfies its version specifier"
-NO_PYTHON = "no matching release supports the Python version of the target environment"
-# About the packages that others need.
-OF_ANOTHER = "{} (required by another package)"
-IS_CONFLICT = "requirements conflict: no final release that is not yanked satisfies all of them"
-EXCLUDES_DECIDED = "requirements conflict: some exclude the version"
-NOT_FOLLOWED = "what it needs was not followed, because {}"
-NO_METADATA = "the package index records no requirements for it and has no wheel of it, so it may have some"
-TOO_DEEP = f"the limit is {MAX_DEPTH} packages from one that the project names"
-TOO_MANY_DECLARED = f"the limit is {MAX_DECLARED} requirements of one package"
-TOO_MANY_KEPT = f"the limit is {MAX_KEPT_DECLARED} declared requirements in one scan"
-TOO_MANY_EXTRAS = f"the limit is {MAX_EXTRAS} extras of one package"
-TOO_MANY_STEPS = f"the limit is {MAX_FOLLOW_STEPS} steps in one scan"
 
 INDEX_NAME = re.compile(r"[a-z0-9]++(?:-[a-z0-9]++)*+")
 EDITABLE = re.compile(r"(?:-e|--editable)\b")
 # Name, extras, version specifiers, also in the older form `name (>=1)`, and marker.
-NAMED = re.compile(r"([A-Za-z0-9][\w.-]*+)\s*+(?:\[([^\]]*+)\]\s*+)?+(\([\w.,*+!<>=~\s-]*+\)\s*+|[\w.,*+!<>=~\s-]*+)(?:;(.*+))?+", re.ASCII | re.DOTALL)
+NAMED = re.compile(r"([A-Za-z0-9][\w.-]*+)\s*+(?:\[[^\]]*+\]\s*+)?+(\([\w.,*+!<>=~\s-]*+\)\s*+|[\w.,*+!<>=~\s-]*+)(?:;(.*+))?+", re.ASCII | re.DOTALL)
 ARCHIVE = re.compile(r"\.(?:whl|zip|tar\.\w+|tgz)$", re.IGNORECASE)
 SPECIFIER = re.compile(r"\s*+(==|!=|<=|>=|~=|<|>)\s*+([0-9][0-9a-z.]*+\*?+)\s*+")
 # Epoch, release and number of a post-release, in all the spellings of PEP 440.
 FINAL_RELEASE = re.compile(r"v?+(?:([0-9]++)!)?+([0-9]++(?:\.[0-9]++)*+)(?:-([0-9]++)|[-_.]?+(?:post|rev|r)[-_.]?+([0-9]*+))?+", re.IGNORECASE)
 PYTHON_MARKER = re.compile(r"""\s*+python_version\s*+(<=|>=|==|!=|~=|<|>)\s*+(["'])([0-9.]++\*?+)\2\s*+""")
 PYTHONS = ("2.7", *(f"3.{minor}" for minor in range(31)))
-# Of a .python-version file, for CPython.
-PYTHON_FILE = re.compile(r"^[ \t]*+(?:c?python-)?([23]\.[0-9]{1,2})(\.[0-9]{1,3})?[ \t\r]*+$", re.MULTILINE)
-MARKER_TOKEN = re.compile(r"""\s*+([()]|"[^"]*+"|'[^']*+'|===|[=!<>~]=|[<>]|[a-z_.]++)\s*+""")
 QUOTED = re.compile(r""""([^"]*+)"|'([^']*+)'""")
 PYTHON_LOCKS = ("poetry.lock", "uv.lock")
 # Lock files that the scanners do not read, except for this.
@@ -1608,11 +1561,6 @@ class _Listed:
     licence_source: str | None
     # The final ones that are not yanked, the newest first, each with the versions of Python that it supports.
     releases: list[tuple[str, str | None]]
-    is_yanked: bool
-    # The texts of the requirements of `version`, at most MAX_DECLARED, how many are left out, and why there are none if that is not certain.
-    declared: list[str]
-    declared_more: int = 0
-    undeclared: str | None = None
 
 
 def _index_text(text: Any) -> str:
@@ -1663,20 +1611,6 @@ def _releases(releases: Any) -> list[tuple[str, str | None]]:
     return sorted(found, key=lambda release: _version_key(release[0]), reverse=True)
 
 
-def _declared(data: dict, info: dict) -> tuple[list[str], int, str | None]:
-    """The last three fields of _Listed."""
-    rows = info.get("requires_dist")
-    if rows is None:
-        files = data.get("urls")
-        kinds = [file.get("packagetype") for file in files if isinstance(file, dict)] if isinstance(files, list) else []
-        # The index reads the metadata of a wheel. Without one, no requirements can also mean that they are not known.
-        return [], 0, NO_METADATA if kinds and "bdist_wheel" not in kinds else None
-    if not isinstance(rows, list):
-        return [], 0, MALFORMED_ANSWER
-    # One that is too long, or no text, stays one that cannot be read.
-    return [row[: MAX_REQUIREMENT + 1] if isinstance(row, str) else "" for row in rows[:MAX_DECLARED]], max(0, len(rows) - MAX_DECLARED), None
-
-
 def _is_same_version(one: str, other: str) -> bool:
     one, other = (_final(version) or version for version in (one, other))
     return one == other or ("+" not in one + other and _version_key(one) is not None and _version_key(one) == _version_key(other))
@@ -1692,7 +1626,7 @@ def _listed(body: bytes, name: str, version: str | None) -> _Listed:
         raise _NotUsable(MALFORMED_ANSWER)
     if version and not _is_same_version(described, version):
         raise _NotUsable("the package index answered about another version")
-    return _Listed(described, *_index_licence(info), [] if version else _releases(data["releases"]), info.get("yanked") is True, *_declared(data, info))
+    return _Listed(described, *_index_licence(info), [] if version else _releases(data["releases"]))
 
 
 class PackageIndex:
@@ -1709,14 +1643,9 @@ class PackageIndex:
         self.end: float | None = None
         self.requests = 0
         self.releases = 0
-        self.declared = 0
         # By name and version, with None for all versions. A text is the reason there is none.
         self.answers: dict[tuple[str, str | None], _Listed | str] = {}
-        self.chosen: dict[tuple, tuple[str | None, str | None]] = {}
-        self.parsed: dict[tuple[str, str], tuple[list[_Need], str | None]] = {}
-        # The requirements that _Walk can still look at, and what it found for each file.
-        self.steps = MAX_FOLLOW_STEPS
-        self.walks: dict[str, _Walk] = {}
+        self.chosen: dict[tuple[str, str, str | None], tuple[str | None, str | None]] = {}
 
     def ask(self, keys: Iterable[tuple[str, str | None]]) -> None:
         new = [key for key in dict.fromkeys(keys) if key not in self.answers]
@@ -1734,11 +1663,7 @@ class PackageIndex:
                 self._keep(key, answer)
 
     def _keep(self, key: tuple[str, str | None], answer: _Listed | str) -> None:
-        if isinstance(answer, _Listed):
-            self.releases += len(answer.releases)
-            self.declared += len(answer.declared)
-            if self.declared > MAX_KEPT_DECLARED:
-                answer = replace(answer, declared=[], declared_more=0, undeclared=TOO_MANY_KEPT)
+        self.releases += len(answer.releases) if isinstance(answer, _Listed) else 0
         self.answers[key] = answer if self.releases <= MAX_KEPT_RELEASES else TOO_MANY_RELEASES
 
     def _answer(self, key: tuple[str, str | None]) -> _Listed | str:
@@ -1773,14 +1698,13 @@ class PackageIndex:
             raise _NotUsable(f"the answer of the package index is over {MAX_INDEX_BYTES // MEGABYTE} MB")
         return response.body
 
-    def choose(self, name: str, *specifiers: str, python: str | None = None) -> tuple[str | None, str | None]:
-        """The newest release that satisfies all specifiers and that one of the versions of Python can install, or else the reason there is none. After ask()."""
-        key = name, specifiers, python
-        if key not in self.chosen:
-            self.chosen[key] = self._choose(*key)
-        return self.chosen[key]
+    def choose(self, name: str, specifier: str, python: str | None = None) -> tuple[str | None, str | None]:
+        """The newest release that satisfies the specifier and that one of the declared versions of Python can install, or else the reason there is none. After ask()."""
+        if (name, specifier, python) not in self.chosen:
+            self.chosen[name, specifier, python] = self._choose(name, specifier, python)
+        return self.chosen[name, specifier, python]
 
-    def _choose(self, name: str, specifiers: tuple[str, ...], python: str | None) -> tuple[str | None, str | None]:
+    def _choose(self, name: str, specifier: str, python: str | None) -> tuple[str | None, str | None]:
         answer = self.answers[name, None]
         if isinstance(answer, str):
             return None, answer
@@ -1788,44 +1712,24 @@ class PackageIndex:
             return None, TOO_LATE
         if not answer.releases:
             return None, "the package index has no final release of it that is not yanked"
-        sets = [_terms(specifier) for specifier in specifiers]
-        if None in sets:
+        terms = _terms(specifier)
+        if terms is None:
             return None, IS_INCOMPARABLE
-        matching = [(_version_key(version), version, supported) for version, supported in answer.releases]
-        for term in dict.fromkeys(term for terms in sets for term in terms):
-            if time.monotonic() > self.end:
-                return None, TOO_LATE
-            matching = [release for release in matching if _fits(release[0], *term)]
+        matching = [release for release in answer.releases if all(_fits(_version_key(release[0]), *term) for term in terms)]
         if not matching:
-            return None, NO_MATCH
-        version = next((version for _, version, supported in matching if _can_run(supported, python)), None)
-        return version, None if version else NO_PYTHON
-
-    def about(self, name: str, version: str) -> _Listed | str | None:
-        """The answer about one version, or the reason there is none. None when only a request for this version would tell."""
-        answer = self.answers.get((name, version)) or self.answers.get((name, None))
-        return None if isinstance(answer, _Listed) and not _is_same_version(answer.version, version) else answer
-
-    def ask_about(self, versions: Iterable[tuple[str, str]]) -> None:
-        self.ask([key for key in versions if not isinstance(self.about(*key), _Listed)])
+            return None, "no final release that is not yanked satisfies its version specifier"
+        version = next((version for version, supported in matching if _can_run(supported, python)), None)
+        return version, None if version else "no matching release supports the Python versions that the project declares"
 
     def licence(self, name: str, version: str) -> tuple[str | None, str | None] | str:
         """The licence and the field it is from, or the reason these are not known. After ask()."""
-        answer = self.about(name, version)
+        answer = self.answers.get((name, version))
         if answer is None:
-            return "the answer of the package index has the licence of another version"
+            answer = self.answers[name, None]
+            # A second request would tell, but one for each package is the limit.
+            if isinstance(answer, _Listed) and not _is_same_version(answer.version, version):
+                return "the answer of the package index has the licence of another version"
         return answer if isinstance(answer, str) else (answer.licence, answer.licence_source)
-
-    def needs(self, name: str, version: str) -> tuple[list["_Need"], str | None]:
-        """What this version declares that it needs, and why this is not all. After ask_about()."""
-        if (name, version) not in self.parsed:
-            answer = self.about(name, version)
-            if isinstance(answer, _Listed):
-                more = f"{TOO_MANY_DECLARED}, and it has {answer.declared_more} more" if answer.declared_more else None
-                self.parsed[name, version] = list(map(_need, answer.declared)), answer.undeclared or more
-            else:
-                self.parsed[name, version] = [], answer or MALFORMED_ANSWER
-        return self.parsed[name, version]
 
 
 def _fits(key: tuple, operator: str, bound: str) -> bool | None:
@@ -1891,33 +1795,17 @@ OVER_LIMIT = _Unpinned("", 0, problem=TOO_MANY_REQUIREMENTS)
 
 def _unpinned(text: str, line: int, dev: bool, python: str | None) -> _Unpinned:
     """Of a requirement as in PEP 508. In a requirements file, options can follow it."""
-    text = _without_options(text)
-    match = _named(text)
-    if isinstance(match, str):
-        # Without the text, because an address can have a password in it.
-        return _Unpinned("", line, dev, problem=match)
-    specifier = _specifier(match)
-    applies = _applies(match[4], python) if match[4] else True
+    text = re.split(r"\s--", text[: MAX_REQUIREMENT + 1], maxsplit=1)[0].strip()
+    match = NAMED.fullmatch(text) if len(text) <= MAX_REQUIREMENT else None
+    # Without the text of these two, because an address can have a password in it.
+    if "@" in text.partition(";")[0] or text.startswith(".") or (not match and re.search(r"[/\\]", text)) or (match and ARCHIVE.search(match[1])):
+        return _Unpinned("", line, dev, problem=IS_ELSEWHERE)
+    if not match or len(match[1]) > MAX_NAME or not PYPI_NAME.fullmatch(match[1]):
+        return _Unpinned("", line, dev, problem=IS_UNREADABLE)
+    specifier = match[2].strip().removeprefix("(").removesuffix(")").strip()
+    applies = _applies(match[3], python) if match[3] else True
     problem = IS_INCOMPARABLE if _terms(specifier) is None else IS_EXCLUDED if applies is False else None
     return _Unpinned(clean(text, MAX_REQUIREMENT), line, dev, _pypi_name(match[1]), specifier, applies is None, problem)
-
-
-def _without_options(text: str) -> str:
-    return re.split(r"\s--", text[: MAX_REQUIREMENT + 1], maxsplit=1)[0].strip()
-
-
-def _named(text: str) -> re.Match | str:
-    """The match of NAMED, or the reason a requirement cannot be looked up."""
-    match = NAMED.fullmatch(text) if len(text) <= MAX_REQUIREMENT else None
-    if "@" in text.partition(";")[0] or text.startswith(".") or (not match and re.search(r"[/\\]", text)) or (match and ARCHIVE.search(match[1])):
-        return IS_ELSEWHERE
-    if not match or len(match[1]) > MAX_NAME or not PYPI_NAME.fullmatch(match[1]):
-        return IS_UNREADABLE
-    return match
-
-
-def _specifier(match: re.Match) -> str:
-    return match[3].strip().removeprefix("(").removesuffix(")").strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1927,20 +1815,11 @@ class _Lines:
     # Those without an exact version, and the editable ones.
     unpinned: list[_Unpinned] = field(default_factory=list)
     pinned: list[Package] = field(default_factory=list)
-    # The requirements of these, as _without_options() leaves them, at most MAX_ENTRIES.
-    pins: list[tuple[Package, str]] = field(default_factory=list)
     # As they are written, so they can lead anywhere.
     includes: list[str] = field(default_factory=list)
-    # Those of `includes` that ask for nothing.
-    constraints: set[str] = field(default_factory=set)
     # The names of packages with a source of their own.
     elsewhere: set[str] = field(default_factory=set)
     has_other_index: bool = False
-
-    def add_pin(self, package: Package, text: str) -> None:
-        self.pinned.append(package)
-        if len(self.pins) < MAX_ENTRIES:
-            self.pins.append((package, _without_options(text)))
 
 
 def _requirement_lines(text: str, python: str | None) -> _Lines:
@@ -1951,12 +1830,9 @@ def _requirement_lines(text: str, python: str | None) -> _Lines:
             has_other_index = has_other_index or _names_other_index(line)
             if include := INCLUDE.match(line):
                 lines.includes.append(include[1])
-                if line.startswith(("-c", "--c")):
-                    lines.constraints.add(include[1])
             entry = _Unpinned("", number, problem=IS_EDITABLE) if EDITABLE.match(line) else None
         elif pin := PINNED.fullmatch(line):
-            if package := _package("PyPI", pin[1], pin[2], number):
-                lines.add_pin(package, line)
+            lines.pinned.extend(filter(None, [_package("PyPI", pin[1], pin[2], number)]))
         elif line:
             entry = _unpinned(line, number, False, python) if len(lines.unpinned) < MAX_ENTRIES else OVER_LIMIT
         if entry and len(lines.unpinned) >= MAX_ENTRIES:
@@ -1988,7 +1864,7 @@ def _listed_requirements(manifest: dict) -> _Lines:
         pin = PINNED.fullmatch(text.strip())
         package = _package("PyPI", pin[1], pin[2], line, dev=dev, relation="direct") if pin else None
         if package:
-            lines.add_pin(package, text)
+            lines.pinned.append(package)
             continue
         entry = _unpinned(text, line, dev, manifest["python"])
         lines.unpinned.append(entry)
@@ -2023,10 +1899,6 @@ class _Repository:
     broken: set[str] = field(default_factory=set)
     # By folder, the versions of Python that the project there declares.
     pythons: dict[str, str | None] = field(default_factory=dict)
-    # By folder, the version in its .python-version, as its minor version and the rest.
-    python_files: dict[str, tuple[str, str]] = field(default_factory=dict)
-    # Folders with a lock file, which has the whole set of packages.
-    locked: set[str] = field(default_factory=set)
     lines: dict[str, _Lines] = field(default_factory=dict)
     # The files whose requirements are to be resolved.
     wanted: list[str] = field(default_factory=list)
@@ -2066,14 +1938,6 @@ class _Repository:
                     found.append(path)
         return found
 
-    def installed_with(self, file: str) -> list[str]:
-        """A file with the ones that it includes, except as constraints. After included() found all of these."""
-        found = [file]
-        for including in found:
-            lines = self.lines[including]
-            found += dict.fromkeys(path for path in (_included_path(including, path) for path in lines.includes if path not in lines.constraints) if path not in found)
-        return found
-
     def together(self, file: str, name: str) -> "_Together":
         """What a file and those that it includes say about one package."""
         if (file, name) not in self._together:
@@ -2111,7 +1975,7 @@ def _read_locks_and_manifests(repository: _Repository, root: str, files: dict[st
         return file.rpartition("/")[2].lower()
 
     def is_wanted(file: str) -> bool:
-        return kind(file) in (*INDEX_FILES, *PYTHON_LOCKS, "pipfile.lock", "pipfile", "pyproject.toml", ".python-version") or OTHER_LOCK.fullmatch(kind(file)) is not None
+        return kind(file) in (*INDEX_FILES, *PYTHON_LOCKS, "pipfile.lock", "pipfile", "pyproject.toml") or OTHER_LOCK.fullmatch(kind(file)) is not None
 
     for file, reason, text in tracked_texts(root, is_wanted, MAX_LOCK_BYTES):
         folder, is_vendored = file.rpartition("/")[0], VENDORED.search(file)
@@ -2120,19 +1984,12 @@ def _read_locks_and_manifests(repository: _Repository, root: str, files: dict[st
             has_other_index = kind(file) in INDEX_FILES
             if has_other_index:
                 continue
-            if kind(file) == ".python-version":
-                # The first version is the one that is used.
-                if not is_vendored and (version := PYTHON_FILE.search(text[:1000])):
-                    repository.python_files[folder] = version[1], version[2] or ""
-                continue
             if is_read_elsewhere:
                 # Also of one that is broken otherwise.
                 pattern = PIPENV_INDEX if kind(file) == "pipfile.lock" else LOCKED_INDEX
                 has_other_index = any(not _is_pypi(next(filter(None, match.groups()), "")) for match in pattern.finditer(text))
             if reason or (is_read_elsewhere and file not in files and not is_vendored):
                 raise ParserError(reason or "malformed")
-            if not is_vendored and (is_read_elsewhere or OTHER_LOCK.fullmatch(kind(file))):
-                repository.locked.add(folder)
             if is_read_elsewhere:
                 continue
             if kind(file) not in ("pipfile", "pyproject.toml"):
