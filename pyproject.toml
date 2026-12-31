@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "openaunt"
 version = "0.2.0"
 description = "Your coding aunt reviews your code and judges everything."
+readme = "README.md"
+keywords = ["code-review", "static-analysis", "security", "secret-scanning", "sbom"]
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["anthropic>=2.25,<3"]

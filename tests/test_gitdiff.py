@@ -423,6 +423,14 @@ class GitTest(unittest.TestCase):
         for command, options in commands:
             self.assertEqual(set(secrets) & set(options["env"]), set(), command)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no process groups")
+    def test_stopping_processes_that_have_just_ended_is_no_error(self):
+        for error in (ProcessLookupError, PermissionError):
+            process = mock.Mock(pid=1)
+            with mock.patch("os.killpg", side_effect=error):
+                gitdiff.stop_tree(process)
+            process.kill.assert_called_once_with()
+
     def test_stops_git_when_the_output_is_over_the_limit(self):
         root = temp_repo(self, {"a.js": "x" * 1000})
         with mock.patch.object(gitdiff, "MAX_BUFFER", 1000):

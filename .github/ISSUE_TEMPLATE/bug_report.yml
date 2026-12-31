@@ -1,0 +1,24 @@
+name: Bug or wrong finding
+description: Something failed, a finding is wrong, or a problem was missed
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a wrong or missed finding, add the smallest piece of code that shows it. Remove keys and private code first.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Command or steps
+      placeholder: openaunt --secrets-only
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system, Python version and OpenAunt commit
+    validations:
+      required: true

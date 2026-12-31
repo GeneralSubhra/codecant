@@ -4,6 +4,7 @@ import json
 import random
 import threading
 import time
+import tomllib
 import unittest
 import urllib.error
 from datetime import datetime, timezone
@@ -69,6 +70,9 @@ RECORDS = {
         "database_specific": {"malicious-packages-origins": []},
     },
 }
+
+# Newer patch releases of Python limit the parts of a key. Before that, a long one took minutes.
+NEW_TOMLLIB = hasattr(tomllib._parser, "MAX_KEY_PARTS")
 
 
 class Osv:
@@ -219,6 +223,7 @@ class LockFileTest(DependenciesTest):
         invalid = "{} entries without a valid name and exact version were not checked"
         self.assertEqual([s["reason"] for s in result["skipped"][:2]], [invalid.format(len(names) + 2), invalid.format(2)])
 
+    @unittest.skipIf(NEW_TOMLLIB, "this Python refuses such a key at once")
     def test_a_toml_file_that_takes_minutes_is_skipped(self):
         slow = ".".join("a" * 100_000) + " = 1\n"
         start = time.monotonic()
@@ -1668,6 +1673,7 @@ e = "^2"
         scan_dependencies(root, offline=True, index=PackageIndex(Index()))
         self.assertLess(time.monotonic() - start, 15)
 
+    @unittest.skipIf(NEW_TOMLLIB, "this Python refuses such a key at once")
     def test_all_parsing_has_one_limit(self):
         slow = ".".join("a" * 45_000) + "=1\n"
         files = {f"{i}/{name}": text for i in range(8) for name, text in {"poetry.lock": toml_package("a", "1"), "pyproject.toml": slow}.items()}

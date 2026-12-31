@@ -471,10 +471,12 @@ class ScanTest(unittest.TestCase):
     def test_names_outside_the_repository_do_not_reach_the_file_system(self):
         root = temp_repo(self, {"a.py": ""})
         names = ["//host/share/a.py", "/a.py", "../a.py", "b/../../a.py", *(["C:/a.py", "C:a.py", "\\\\host\\share\\a.py", "..\\a.py"] if os.name == "nt" else [])]
-        with mock.patch("openaunt.gitdiff.git", return_value="\0".join(names)), mock.patch("os.lstat", side_effect=AssertionError) as lstat, mock.patch("openaunt.gitdiff.in_place", side_effect=AssertionError) as in_place:
+        # The root itself is looked up, which uses os.lstat on some systems.
+        with mock.patch("openaunt.gitdiff.real_path", return_value=root) as real_path, mock.patch("openaunt.gitdiff.git", return_value="\0".join(names)), mock.patch("os.lstat", side_effect=AssertionError) as lstat, mock.patch("openaunt.gitdiff.in_place", side_effect=AssertionError) as in_place:
             result = list(openaunt.scanners.tracked_texts(root, lambda name: True))
         self.assertEqual(result, [(name, "path is outside the repository", "") for name in sorted(names)])
         self.assertEqual((lstat.called, in_place.called), (False, False))
+        real_path.assert_called_once_with(root)
 
 
 class ParserProcessTest(unittest.TestCase):

@@ -170,10 +170,11 @@ class RepositoryTest(UiTestCase):
             git(directory, "config", "core.worktree", "//openaunt-test.invalid/share/x")
         status, answer = d.api("POST", "/repos", {"path": root})
         self.assertEqual(status, 400)
-        self.assertIn("work tree is on a network path", answer["error"])
+        # Elsewhere this is a local path that does not exist, so git refuses it first.
+        self.assertIn("work tree is on a network path" if os.name == "nt" else "not in a git work tree", answer["error"])
         self.assertEqual(d.get("/repos")["repos"], [registered])
         synced = d.api("POST", "/repos/sync")[1]
-        self.assertEqual((synced["repos"][0]["missing"], synced["failed"]), (True, []))
+        self.assertEqual((synced["repos"][0]["missing"], synced["failed"]), (True, []) if os.name == "nt" else (False, [registered["id"]]))
 
 
 

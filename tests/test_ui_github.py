@@ -866,13 +866,17 @@ class ConnectionThreadTest(GithubTestCase):
         end = time.monotonic() + 2
         kinds = set()
 
+        def running():
+            # Longer on a slow computer, until a second state was seen.
+            return time.monotonic() < end + (20 if len(kinds) < 2 else 0)
+
         def change(sign_in):
-            while time.monotonic() < end:
+            while running():
                 with contextlib.suppress(ui_github.HttpError):
                     sign_in()
 
         def look():
-            while time.monotonic() < end:
+            while running():
                 shown = {key: value for key, value in github.status().items() if key in ("status", "login", "source", "userCode", "verificationUri", "expiresAt")}
                 kinds.add((shown["status"], tuple(sorted(shown))))
                 with contextlib.suppress(ui_github.HttpError):
