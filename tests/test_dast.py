@@ -327,6 +327,20 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(timeouts, [10, 10])
         self.assertEqual(result["errors"], ["https://site.test:443/.well-known/security.txt was not requested, because the limit is 45 seconds"])
 
+    def test_no_request_starts_after_one_that_the_deadline_cut_short(self):
+        clock = [1000.0]
+        timeouts = []
+
+        def cut_short(scheme, host, port, path, timeout):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise TimeoutError
+
+        with mock.patch.object(dast.time, "monotonic", lambda: clock[0]), mock.patch.object(dast, "DEADLINE", 5):
+            result = check(cut_short)
+        self.assertEqual(timeouts, [5])
+        self.assertEqual(result["errors"], ["https://site.test:443/: it took too long", "http://site.test:80/ was not requested, because the limit is 5 seconds"])
+
     def test_failures_become_errors(self):
         for err in (OSError("x"), TimeoutError(), ssl.SSLError(1, "x"), ValueError(SECRET), RuntimeError(SECRET), socket.gaierror(11001, "no such host")):
             result = check(Web(dict.fromkeys(("https://site.test:443/", "http://site.test:80/"), err)))
@@ -995,13 +1009,13 @@ class LocalTest(unittest.TestCase):
 
     def test_the_deadline_cuts_a_request_short(self):
         self.ports(self.raw(b"", pause=0.05, forever=True))
-        with mock.patch.object(dast, "DEADLINE", 0.4):
+        with mock.patch.object(dast, "DEADLINE", 1):
             start = time.monotonic()
             result = check_site("http://127.0.0.1", True)
-        self.assertLess(time.monotonic() - start, 3)
-        # The timer of a socket can end just before the deadline. Then a second request starts, and ends with it.
-        self.assertLessEqual(len(result["requests"]), 2)
-        self.assertIn("was not requested", " ".join(result["errors"]))
+        # Without the deadline the request would take the 10 seconds of TIMEOUT.
+        self.assertLess(time.monotonic() - start, 5)
+        # The timer of a socket can end just before the deadline, so whether a second request starts is not certain here.
+        self.assertEqual(result["requests"][0]["error"], "it took too long")
 
     def test_malformed_responses(self):
         ok = b"HTTP/1.1 200 OK\r\n"
