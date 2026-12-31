@@ -5,9 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "opencant"
 version = "0.2.0"
+description = "Open-source AI code review and security scanning on your own machine"
+readme = "README.md"
+keywords = ["code-review", "static-analysis", "security", "secret-scanning", "sbom"]
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["anthropic>=2.25,<3"]
+
+[project.urls]
+Repository = "https://github.com/GeneralSubhra/codecant"
+Issues = "https://github.com/GeneralSubhra/codecant/issues"
 
 [project.scripts]
 opencant = "opencant.cli:main"

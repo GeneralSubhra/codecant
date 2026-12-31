@@ -1,18 +1,68 @@
-# OpenCAnt
+<h1 align="center">OpenCAnt</h1>
 
-OpenCAnt is an open-source code review and code security tool that runs on your machine or in your CI. It reviews git changes, or a whole repository, with a Claude model through the Claude API, using your own key, and it has scanners that need no key. It does not modify your code.
+<p align="center">
+  <strong>Open-source AI code review and security scanning that runs on your own machine.</strong><br>
+  Bugs, leaked secrets, vulnerable dependencies, risky code and SBOMs, in one tool.
+</p>
 
-The tool is written in Python. The earlier Node implementation in `src/` is being retired.
+<p align="center">
+  <a href="https://github.com/GeneralSubhra/codecant/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/GeneralSubhra/codecant/actions/workflows/tests.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0b6b5d"></a>
+  <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-0b6b5d">
+  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-0b6b5d"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-it-checks">What it checks</a> ·
+  <a href="#as-a-github-action">GitHub Action</a> ·
+  <a href="#what-leaves-your-machine">Privacy</a> ·
+  <a href="#limits">Limits</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+![The OpenCAnt dashboard: open findings, vulnerable packages and the most urgent problems of a demo project](docs/images/overview.png)
+
+## Why OpenCAnt
+
+- **Useful without an API key.** Secrets, static analysis, vulnerable dependencies, licences, infrastructure files, cryptography, complexity, duplicates and dead code are checked by built-in scanners. No account is needed.
+- **AI review when you want it.** A Claude model reviews your changes, a pull request or the whole repository with your own key, and checks each finding a second time before you see it.
+- **Runs on your computer.** The built-in scanners read your code locally, and there is no telemetry. Only the AI features send code, to the Claude API. [What leaves your machine](#what-leaves-your-machine) has the details.
+- **One place for all findings.** A ranked hotlist, quality gates, reports, and SBOM and CBOM export across your repositories.
+- **It does not change your code**, and it says what it [cannot do](#limits).
+
+Try it in a minute, in any git repository and without a key:
+
+```sh
+pipx install git+https://github.com/GeneralSubhra/codecant
+opencant --full --secrets-only   # look for secrets in the whole repository
+opencant ui                      # start the dashboard, then scan everything else
+```
+
+If it finds something useful, a star helps other people find the project.
+
+<details>
+<summary>A scan report</summary>
+
+![The report of a full scan, with a card for each kind of finding](docs/images/scan.png)
+
+Both pictures show a small made-up project with planted problems.
+
+</details>
 
 ## Install
 
-Requires Python 3.11 or newer and git. In a clone of this repository:
+Requires Python 3.11 or newer and git.
 
 ```sh
-python -m pip install .       # or: pipx install .
+pipx install git+https://github.com/GeneralSubhra/codecant
 ```
 
+Or, in a clone of this repository, `python -m pip install .`
+
 This puts `opencant` on your PATH. `python -m opencant` does the same. The only dependency is the `anthropic` package, which pip installs together with what that package needs.
+
+The tool is written in Python. The earlier Node implementation in `src/` is being retired.
 
 The parts that use the model need a sign-in to the Claude API:
 
@@ -523,4 +573,4 @@ The tests need no API key. Where a test needs the Claude API or GitHub, it uses 
 
 ## License
 
-MIT. OpenCAnt is not affiliated with CodeAnt AI.
+[MIT](LICENSE)
