@@ -122,7 +122,8 @@ def stop_tree(process: subprocess.Popen) -> None:
             subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=STOP_SECONDS, creationflags=subprocess.CREATE_NO_WINDOW)
     else:
         # It was started in a group of its own.
-        with contextlib.suppress(ProcessLookupError):
+        # macOS refuses with a PermissionError when the processes have just ended.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
     process.kill()
     process.wait()
