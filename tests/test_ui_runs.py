@@ -11,8 +11,8 @@ from unittest import mock
 import anthropic
 import httpx2
 
-from opencant.gitdiff import git
-from opencant.ui import server as ui_server
+from openaunt.gitdiff import git
+from openaunt.ui import server as ui_server
 from test_gitdiff import write
 from test_ui_server import CSP, SECRET, UiTestCase, fake_model, finding, stored_run
 
@@ -72,7 +72,7 @@ class RunTest(UiTestCase):
         d.idle()
         run = d.get(target)["run"]
         self.assertEqual(run["status"], "done")
-        self.assertEqual(run["options"], {"mode": "working", "exclude": [], "securityOnly": True, "model": "claude-opus-5-6", "effort": "low"})
+        self.assertEqual(run["options"], {"mode": "working", "exclude": [], "securityOnly": True, "model": "claude-sonnet-5-6", "effort": "low"})
         self.assertEqual([f["title"] for f in run["findings"]], ["hole"])
         self.assertTrue(any(line.startswith("Reviewing a.js") for line in run["progress"]))
 
@@ -98,7 +98,7 @@ class RunTest(UiTestCase):
             # Nothing that only reads waits.
             self.assertIsNone(d.get("/state")["job"])
             self.assertFalse(any(other.done() for other in others))
-            with mock.patch("opencant.ui.server.secret_findings", side_effect=lambda files: time.sleep(0.5) or []):
+            with mock.patch("openaunt.ui.server.secret_findings", side_effect=lambda files: time.sleep(0.5) or []):
                 gate.set()
                 self.assertEqual((first.result()[0], [other.result()[0] for other in others]), (202, [409, 409]))
                 d.idle()
@@ -111,7 +111,7 @@ class RunTest(UiTestCase):
         repo = d.add(self.temp_repo())
         # Removed after the start has read it, but before it takes the lock.
         options = mock.Mock(side_effect=lambda *args: (d.api("DELETE", f"/repos/{repo['id']}"), {"mode": "working", "exclude": []})[1])
-        with mock.patch("opencant.ui.server._run_options", options):
+        with mock.patch("openaunt.ui.server._run_options", options):
             self.assertEqual(d.api("POST", f"/repos/{repo['id']}/runs", run)[0], 404)
         self.assertEqual((d.get("/repos")["repos"], d.get("/state")["job"]), ([], None))
         self.assertFalse(os.path.exists(os.path.join(d.home, "runs")))
@@ -127,7 +127,7 @@ class RunTest(UiTestCase):
             gate.wait(20)
             return original(*args)
 
-        with mock.patch.object(dashboard, "_create_run", create), mock.patch("opencant.ui.server.secret_findings", side_effect=lambda files: time.sleep(0.5) or []), ThreadPoolExecutor(2) as executor:
+        with mock.patch.object(dashboard, "_create_run", create), mock.patch("openaunt.ui.server.secret_findings", side_effect=lambda files: time.sleep(0.5) or []), ThreadPoolExecutor(2) as executor:
             start = executor.submit(d.api, "POST", f"/repos/{repo['id']}/runs", run)
             self.assertTrue(reached.wait(10))
             removal = executor.submit(d.api, "DELETE", f"/repos/{repo['id']}")
@@ -142,7 +142,7 @@ class RunTest(UiTestCase):
         first, second = [d.add(self.temp_repo()) for _ in range(2)]
         gate, reached = threading.Event(), threading.Event()
         self.addCleanup(gate.set)
-        with mock.patch("opencant.ui.server.secret_findings", side_effect=lambda files: reached.set() or gate.wait(20) and []):
+        with mock.patch("openaunt.ui.server.secret_findings", side_effect=lambda files: reached.set() or gate.wait(20) and []):
             self.assertEqual(d.api("POST", "/scan")[0], 202)
             self.assertTrue(reached.wait(10))
             self.assertEqual(d.api("DELETE", f"/repos/{first['id']}")[0], 409)
@@ -216,7 +216,7 @@ class RunTest(UiTestCase):
 
                 before = len(d.get("/runs")["runs"])
                 # A scan that wins ends by itself, and another job could then start: hold it back.
-                with mock.patch("opencant.ui.server.secret_findings", side_effect=lambda files: gate.wait(20) and []):
+                with mock.patch("openaunt.ui.server.secret_findings", side_effect=lambda files: gate.wait(20) and []):
                     self.assertEqual(Counter(executor.map(post, range(requests))), statuses)
                     self.assertEqual(len(d.get("/runs")["runs"]), before + 1)
                     gate.set()
@@ -317,7 +317,7 @@ class RunTest(UiTestCase):
             d.run(repo, {"kind": "review", **options})
             [(prompt, model, effort)] = seen
             self.assertEqual(sorted(re.findall(r"(?m)^diff --git a/(\S+)", prompt)), names)
-            self.assertEqual((model, effort), (options.get("model", "claude-opus-5-6"), options.get("effort", "medium")))
+            self.assertEqual((model, effort), (options.get("model", "claude-sonnet-5-6"), options.get("effort", "medium")))
 
     def test_scan_all_runs_the_secrets_scan_in_every_repository_that_is_not_missing(self):
         d = self.dashboard()
@@ -353,7 +353,7 @@ class RunTest(UiTestCase):
             with open(os.path.join(d.home, "runs", repo["id"], f"{id}.json"), encoding="utf-8") as f:
                 return json.load(f)
 
-        with mock.patch("opencant.ui.store.SAVE_DELAY", 0.01), mock.patch("os.replace", failing):
+        with mock.patch("openaunt.ui.store.SAVE_DELAY", 0.01), mock.patch("os.replace", failing):
             failures = 2
             saved = d.run(repo, {"kind": "review"})
             self.assertEqual((saved["status"], len(saved["findings"]), saved["errors"]), ("done", 1, []))
@@ -464,17 +464,17 @@ class FindingsTest(UiTestCase):
         d.store.save_run(stored_run(repo, findings=[HOSTILE, finding(title="half \ud83d")]))
 
         def get(query):
-            return d.raw("GET", f"/api/report{query}", {"X-OpenCAnt-Token": d.token})
+            return d.raw("GET", f"/api/report{query}", {"X-OpenAunt-Token": d.token})
 
         html = get(f"?repo={repo['id']}&format=html")
         self.assertEqual((html.status, html.headers["Content-Type"]), (200, "text/html; charset=utf-8"))
-        self.assertRegex(html.headers["Content-Disposition"], r'\Aattachment; filename="opencant-report-[A-Za-z0-9_.-]+\.html"\Z')
+        self.assertRegex(html.headers["Content-Disposition"], r'\Aattachment; filename="openaunt-report-[A-Za-z0-9_.-]+\.html"\Z')
         self.assertEqual(html.headers["Content-Security-Policy"], CSP)
         self.assert_safe(html)
         self.assertNotIn("<img", html.text)
         markdown = get("?repo=all&format=md")
         self.assertRegex(markdown.headers["Content-Disposition"], r'\Aattachment; .*\.md"\Z')
-        self.assertTrue(markdown.text.startswith("# OpenCAnt report"))
+        self.assertTrue(markdown.text.startswith("# OpenAunt report"))
         self.assertEqual(get("?format=pdf").status, 400)
         self.assertEqual(get("?repo=none").status, 404)
         self.assertEqual(d.raw("GET", "/api/report").status, 401)
@@ -483,9 +483,9 @@ class FindingsTest(UiTestCase):
         d = self.dashboard()
         repo = d.add(self.temp_repo())
         d.store.update_repo(repo["id"], {"name": 'a"; x="b/../c\\d\r\nX-Evil: 1é\U0001f600'})
-        response = d.raw("GET", f"/api/report?repo={repo['id']}", {"X-OpenCAnt-Token": d.token})
+        response = d.raw("GET", f"/api/report?repo={repo['id']}", {"X-OpenAunt-Token": d.token})
         self.assertEqual(response.status, 200)
-        self.assertRegex(response.headers["Content-Disposition"], r'\Aattachment; filename="opencant-report-a___x__b_.._c_d__X-Evil__1___-[0-9-]{10}\.html"\Z')
+        self.assertRegex(response.headers["Content-Disposition"], r'\Aattachment; filename="openaunt-report-a___x__b_.._c_d__X-Evil__1___-[0-9-]{10}\.html"\Z')
         self.assertIsNone(response.headers["X-Evil"])
 
 
@@ -546,7 +546,7 @@ class SettingsTest(UiTestCase):
         d.idle()
         self.assertEqual(d.get("/runs?limit=1")["runs"][0]["options"], {"mode": "working", "exclude": ["gen/**"]})
         d.api("PUT", f"/repos/{repo['id']}/config", {})
-        self.assertEqual(options({"kind": "review"}), {"mode": "working", "securityOnly": False, "exclude": [], "model": "claude-opus-5-6", "effort": "medium"})
+        self.assertEqual(options({"kind": "review"}), {"mode": "working", "securityOnly": False, "exclude": [], "model": "claude-sonnet-5-6", "effort": "medium"})
 
     def test_the_board_timeline_and_settings_endpoints_need_the_token(self):
         d = self.dashboard()
@@ -578,8 +578,8 @@ class FullScanTest(UiTestCase):
         repo = d.add(root)
         write(root, {"old.js": "uncommitted\n", "new.js": "x\n"})
         url = f"/repos/{repo['id']}"
-        self.assertEqual(d.get(f"{url}/scans"), {"scans": [], "latest": None})
         commit, branch = git(root, "rev-parse", "HEAD").strip(), git(root, "branch", "--show-current").strip()
+        self.assertEqual(d.get(f"{url}/scans"), {"scans": [], "latest": None, "trackedBranch": branch, "branches": []})
         limits = {"files": 200, "bytes": 1536 * 1024}
         totals = {"files": 3, "bytes": 19, "lines": 4, "skipped": {"generated": 1}}
         settings = {"aiReview": True, "osvLookup": True, "resolveUnpinned": False, "osvPackages": 0, "indexLookups": {"unpinned": 0, "pinned": 0, "overLimit": 0, "osvMore": 0}}
@@ -591,8 +591,8 @@ class FullScanTest(UiTestCase):
         first = d.run(repo, full)
         self.assertEqual((first["status"], first["errors"], first["commit"], first["branch"], first["totals"]), ("done", [], commit, branch, totals))
         on = {"scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False}
-        self.assertEqual(first["options"], {"mode": "full", "exclude": [], "securityOnly": False, "model": "claude-opus-5-6", "effort": "medium", **on})
-        self.assertEqual(first["progress"][0], "Full review: 3 file(s), 0.0 KB, to send to the Claude API; 1 file(s) skipped")
+        self.assertEqual(first["options"], {"mode": "full", "exclude": [], "securityOnly": False, "model": "claude-sonnet-5-6", "effort": "medium", **on})
+        self.assertEqual(first["progress"][0], "Full review: 3 file(s), 0.0 KB, to send to Claude (Anthropic) at api.anthropic.com, model claude-sonnet-5-6; 1 file(s) skipped")
         self.assertEqual(first["skipped"], [{"path": "package-lock.json", "reason": "generated"}])
         [(files, prompt, _)] = seen
         self.assertEqual(files, ["gen/c.js", "old.js", "src/b.js"])
@@ -616,8 +616,9 @@ class FullScanTest(UiTestCase):
         self.assertEqual(given["latest"], given["scans"][0])
         self.assertEqual(given["scans"][1], {
             "runId": second["id"], "startedAt": second["startedAt"], "finishedAt": second["finishedAt"], "status": "done", "branch": branch, "commit": commit, "files": 3, "lines": 3, "reviewed": {"files": 2, "lines": 3, "skipped": 2}, "skippedCount": 2,
+            "model": "other-model", "provider": second["provider"],
             "exclude": ["gen/**"], "counts": {"critical": 0, "major": 0, "minor": 1}, "securityCount": 1,
-            "tally": {"packages": dict.fromkeys(["malicious", "critical", "high", "medium", "low", "none"], 0), "others": {"critical": 0, "major": 0, "minor": 1}}, "qualityCount": 0, "aiSecurity": 1, "aiQuality": 0, "risk": second["risk"], "errorCount": 0, "gateStatus": "passed",
+            "tally": {"packages": dict.fromkeys(["malicious", "critical", "high", "medium", "low", "none"], 0), "others": {"critical": 0, "major": 0, "minor": 1}}, "qualityCount": 0, "aiSecurity": 1, "aiQuality": 0, "risk": second["risk"], "errorCount": 0, "gateStatus": "passed", "workingTree": True,
         })
         self.assertEqual((given["latest"]["securityCount"], given["latest"]["qualityCount"]), (1, 1))
         for bad in [{"kind": "secrets", "mode": "full"}, {**full, "base": "x"}, {"kind": "review", "target": "full"}]:
@@ -662,7 +663,7 @@ class FullScanTest(UiTestCase):
         self.assertEqual((given["scans"][0]["files"], given["scans"][0]["reviewed"], given["scans"][0]["skippedCount"], given["latest"]), (720, None, 520, given["scans"][0]))
 
         # Also when the work after it fails altogether.
-        with mock.patch("opencant.ui.server.review_changes", side_effect=OSError("x")):
+        with mock.patch("openaunt.ui.server.review_changes", side_effect=OSError("x")):
             broken = d.run(repo, {"kind": "review", "mode": "full"})
         self.assertEqual((broken["status"], broken["totals"], len(broken["commit"])), ("done", totals, 40))
         self.assertEqual(broken["errorsByKind"], {"ai": ["This scanner failed; the terminal has the details."]})

@@ -7,8 +7,8 @@ import unittest.mock
 from test_gitdiff import temp_repo, write
 from test_scanner_sast import SECRETS, run_limited, time_limit, worst_cases
 
-from opencant.scanners import iac, sast
-from opencant.scanners.iac import RULES, scan_iac
+from openaunt.scanners import iac, sast
+from openaunt.scanners.iac import RULES, scan_iac
 
 MEGABYTE = 1024 * 1024
 # Put together here, so that a scan of this repository does not find it.
@@ -118,7 +118,7 @@ class RulesTest(unittest.TestCase):
 
 
     def test_actions_are_listed_once(self):
-        source = WORKFLOW + "      - uses: a/b@v1\n      - uses: c/d@v2 # opencant:ignore\n      - uses: e/f@v3\n" + "      - uses: g/h@v4\n" * 30
+        source = WORKFLOW + "      - uses: a/b@v1\n      - uses: c/d@v2 # openaunt:ignore\n      - uses: e/f@v3\n" + "      - uses: g/h@v4\n" * 30
         [hit] = iac._workflow(source)
         [finding] = iac.build_findings("a", source.split("\n"), [hit], RULES)
         self.assertEqual(finding["line"], 5)
@@ -154,7 +154,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(scan_iac(root), result)
 
     def test_order_and_the_ignore_marker(self):
-        result = scan_iac(temp_repo(self, {"Dockerfile": "FROM a # opencant:ignore\nFROM b\nRUN curl -k a | sh; chmod 777 b\nRUN chmod 777 a # opencant:ignore\n"}))
+        result = scan_iac(temp_repo(self, {"Dockerfile": "FROM a # openaunt:ignore\nFROM b\nRUN curl -k a | sh; chmod 777 b\nRUN chmod 777 a # openaunt:ignore\n"}))
         self.assertEqual([(f["line"], f["rule"][-3:]) for f in result["findings"]], [(2, "001"), (2, "002"), (3, "004"), (3, "006"), (3, "007")])
 
     def test_no_secret_is_shown(self):

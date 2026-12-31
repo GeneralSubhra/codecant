@@ -54,7 +54,7 @@ const list = (value) => (Array.isArray(value) ? value : []);
 function parseReport(text) {
   const report = JSON.parse(text);
   if (!Array.isArray(report?.findings)) throw new Error('The output has no findings');
-  const problems = report.findings.map((f) => problem(f?.file, f?.line, f?.severity, f?.rule ?? `opencant/${f?.category}`, `${f?.title}\n\n${f?.body}`));
+  const problems = report.findings.map((f) => problem(f?.file, f?.line, f?.severity, f?.rule ?? `openaunt/${f?.category}`, `${f?.title}\n\n${f?.body}`));
   const skipped = list(report.skipped).length + (Number.isInteger(report.skippedMore) ? report.skippedMore : 0);
   return { problems, skipped, errors: list(report.errors).map(String) };
 }

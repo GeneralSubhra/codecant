@@ -7,7 +7,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from opencant.github import (
+from openaunt.github import (
     SUMMARY_MARKER,
     commentable_lines,
     finding_marker,
@@ -19,7 +19,7 @@ from opencant.github import (
     split_findings,
     summary_body,
 )
-from opencant.review import secret_findings
+from openaunt.review import secret_findings
 from test_gitdiff import temp_dir, write
 
 DIFF = """diff --git a/a.js b/a.js
@@ -88,10 +88,10 @@ class BodiesTest(unittest.TestCase):
     def test_finding_marker_is_stable_across_rewording_and_changes_with_the_line(self):
         self.assertEqual(finding_marker(f(title="x")), finding_marker(f(title="y")))
         self.assertNotEqual(finding_marker(f(line=2)), finding_marker(f(line=3)))
-        self.assertRegex(finding_marker(f()), r"\A<!-- opencant:[0-9a-f]{16} -->\Z")
+        self.assertRegex(finding_marker(f()), r"\A<!-- openaunt:[0-9a-f]{16} -->\Z")
 
     def test_finding_marker_of_a_finding_without_a_fingerprint_never_changes_so_comments_already_posted_are_recognised(self):
-        self.assertEqual(finding_marker(f(file="config.js", line=10, category="security")), "<!-- opencant:c1e1c77765f1bd20 -->")
+        self.assertEqual(finding_marker(f(file="config.js", line=10, category="security")), "<!-- openaunt:c1e1c77765f1bd20 -->")
 
     def test_comment_text_cannot_mention_anyone(self):
         finding = f(title="ask @alice", body="cc @org/team")
@@ -150,7 +150,7 @@ class BodiesTest(unittest.TestCase):
 
 class ReadContextTest(unittest.TestCase):
     def test_reads_a_pull_request_event_and_detects_forks(self):
-        directory = temp_dir(self, "opencant-event-")
+        directory = temp_dir(self, "openaunt-event-")
 
         def read(event):
             write(directory, {"event.json": json.dumps(event)})

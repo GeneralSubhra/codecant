@@ -7,10 +7,10 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from opencant.gitdiff import git
-from opencant.scanners import run as scanner_run
-from opencant.scanners.dependencies import ADVISORY_URL, QUERY_URL
-from opencant.scanners.run import KINDS, finding_key, identified, packages_to_look_up, scan_everything, without_repeats
+from openaunt.gitdiff import git
+from openaunt.scanners import run as scanner_run
+from openaunt.scanners.dependencies import ADVISORY_URL, QUERY_URL
+from openaunt.scanners.run import KINDS, finding_key, identified, packages_to_look_up, scan_everything, without_repeats
 from test_gitdiff import temp_dir, temp_repo, write
 from test_scanner_dependencies import Index, pinned
 
@@ -93,7 +93,7 @@ class ScanTest(unittest.TestCase):
         })
         self.assertEqual((malware["package"], malware["severity"], malware["malicious"], malware["dev"]), ("evil", "critical", True, True))
 
-        self.assertEqual(result["facts"], {"size": {"files": 6, "lines": sum(text.count("\n") + (not text.endswith("\n")) for text in PLANTED.values())}, "packages": 4, "healthyPackages": 2, "cryptoByRating": {"fix-now": 1, "plan-migration": 0, "not-assessed": 0, "no-issue": 0}, "callSites": 1})
+        self.assertEqual(result["facts"], {"size": {"files": 6, "lines": sum(text.count("\n") + (not text.endswith("\n")) for text in PLANTED.values()), "codeLines": 108}, "packages": 4, "healthyPackages": 2, "uncheckedPackages": 0, "cryptoByRating": {"fix-now": 1, "plan-migration": 0, "not-assessed": 0, "no-issue": 0}, "callSites": 1, "testCallSites": 0})
         self.assertEqual([c["name"] for c in result["components"]], ["lodash", "copied", "evil", "fine"])
         self.assertEqual([(a["algorithm"], a["test"]) for a in result["assets"]], [("MD5", False)])
         # Two scanners need them, but each question is asked once.
@@ -154,6 +154,24 @@ class ScanTest(unittest.TestCase):
         offline = scan_everything(root, exclude=["old/**"], lookup=False, transport=refuse, resolve_unpinned=True, index_transport=web)
         self.assertEqual([c["version"] for c in offline["components"]], ["1.5", "2"])
 
+    def test_what_python_packages_need_is_followed_when_asked_for(self):
+        root = temp_repo(self, {"requirements.txt": "top>=1\nother\n"})
+        needs = {"top": ["lodash<2", "torn>1"], "other": ["torn<1"], "lodash": None, "torn": None}
+        web = Index({name: json.dumps({"info": {"name": name, "version": "1.5", "license_expression": "MIT", "requires_dist": texts}, "releases": {"1.5": [{"yanked": False}]}}).encode() for name, texts in needs.items()})
+        osv = Osv()
+        result = scan_everything(root, transport=osv, resolve_unpinned=True, index_transport=web)
+        # Each is asked for once. The one without a version is listed, but not looked up nor counted as healthy.
+        self.assertEqual((web.asked, sorted(osv.sent)), (["lodash", "other", "top", "torn"], ["lodash", "other", "top"]))
+        self.assertEqual((result["facts"]["packages"], result["facts"]["healthyPackages"]), (3, 2))
+        components = {c["name"]: c for c in result["components"]}
+        self.assertEqual((components["torn"]["version"], components["torn"]["conflict"]["requirements"][0]["by"]), ("", "top 1.5"))
+        [finding] = [f for f in result["findings"] if f["kind"] == "sca"]
+        for item in (finding, components["lodash"]):
+            self.assertEqual((item["relation"], item["direct"], [n["name"] for n in item["path"]], item["resolved"]["from"]), ("transitive", False, ["top", "lodash"], "lodash<2"))
+        self.assertIn("No file of the project pins this version.", finding["body"])
+        self.assertEqual({name: result["summaries"]["sca"]["pythonResolution"][name] for name in ("named", "indirect", "conflicts", "isComplete")}, {"named": 2, "indirect": 2, "conflicts": 1, "isComplete": False})
+        self.assertEqual(sum("not what is deployed" in s["reason"] for s in result["skippedByKind"]["sca"]), 1)
+
     def test_excluded_files_are_left_out_also_of_what_is_sent(self):
         lock = npm_lock(("hidden", "1.0.0", "GPL-3.0-only", {}), ("lodash", "4.17.20", "MIT", {}))
         root = temp_repo(self, {**PLANTED, "old/package-lock.json": lock, "old/x.py": "eval(a)\nhashlib.md5()\n"})
@@ -205,10 +223,10 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([(f["kind"], f["fingerprint"]) for f in result["findings"]], [("secrets", in_files["fingerprint"]), ("secrets", "github-token:0")])
 
     def test_an_empty_repository_can_be_scanned(self):
-        root = temp_dir(self, "opencant-")
+        root = temp_dir(self, "openaunt-")
         git(root, "init")
         result = scan_everything(root, transport=refuse)
-        self.assertEqual((result["findings"], result["errorsByKind"], result["components"], result["facts"]["size"]), ([], {}, [], {"files": 0, "lines": 0}))
+        self.assertEqual((result["findings"], result["errorsByKind"], result["components"], result["facts"]["size"]), ([], {}, [], {"files": 0, "lines": 0, "codeLines": 0}))
 
 
 class KeyTest(unittest.TestCase):
@@ -282,7 +300,7 @@ class CommandTest(unittest.TestCase):
         root = temp_repo(self, PLANTED)
 
         def run(*args):
-            result = subprocess.run([sys.executable, "-m", "opencant.scanners", root, "--offline", *args], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)}, capture_output=True, encoding="utf-8")
+            result = subprocess.run([sys.executable, "-m", "openaunt.scanners", root, "--offline", *args], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)}, capture_output=True, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stderr)
             return result
 
@@ -297,7 +315,7 @@ class CommandTest(unittest.TestCase):
 
     def test_the_command_runs_antipatterns(self):
         root = temp_repo(self, {"a.py": "try:\n    f()\nexcept:\n    g()\n"})
-        result = subprocess.run([sys.executable, "-m", "opencant.scanners", root, "--json", "--only", "antipattern"], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)}, capture_output=True, encoding="utf-8")
+        result = subprocess.run([sys.executable, "-m", "openaunt.scanners", root, "--json", "--only", "antipattern"], env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)}, capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([(f["file"], f["line"], f["rule"].startswith("OC-")) for f in json.loads(result.stdout)["findings"]], [("a.py", 3, True)])
 

@@ -3,18 +3,25 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "opencant"
+name = "openaunt"
 version = "0.2.0"
+description = "Your coding aunt reviews your code and judges everything."
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["anthropic>=2.25,<3"]
 
+[project.urls]
+Repository = "https://github.com/GeneralSubhra/openaunt"
+Issues = "https://github.com/GeneralSubhra/openaunt/issues"
+
 [project.scripts]
-opencant = "opencant.cli:main"
+openaunt = "openaunt.cli:main"
+# The earlier name, which hooks and workflows of users call. See openaunt/legacy.py.
+opencant = "openaunt.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["opencant*"]
+include = ["openaunt*", "opencant"]
 namespaces = false
 
 [tool.setuptools.package-data]
-opencant = ["ui/public/*"]
+openaunt = ["ui/public/*"]

@@ -5,8 +5,9 @@ from unittest import mock
 
 from test_gitdiff import temp_repo
 
-from opencant.scanners import docstrings, duplicates
-from opencant.scanners.duplicates import _Family, _find_clones, scan_duplicates
+from openaunt.scanners import docstrings, duplicates
+from openaunt.scanners.duplicates import _Family, _find_clones, scan_duplicates
+from openaunt.scanners.run import scan_everything
 
 
 def unique(count, name="a"):
@@ -25,7 +26,7 @@ class ScanTest(unittest.TestCase):
         return scan_duplicates(temp_repo(self, files))
 
     def found(self, files):
-        return [(f["file"], f["line"], f["title"], f["body"].removesuffix(" Blank lines, comments, imports and lines of only brackets are not counted or compared.")) for f in self.scan(files)["findings"]]
+        return [(f["file"], f["line"], f["title"], f["body"].removesuffix(" Blank lines, comments, imports and lines of only brackets or closing tags are not counted or compared.")) for f in self.scan(files)["findings"]]
 
     def test_a_finding(self):
         result = self.scan({"b.py": "x = 1\n" + unique(100), "a.py": unique(100)})
@@ -39,20 +40,49 @@ class ScanTest(unittest.TestCase):
                         "severity": "major",
                         "category": "quality",
                         "title": "Duplicated block of 100 lines",
-                        "body": "Lines 1-100 are repeated at b.py:2-101. Blank lines, comments, imports and lines of only brackets are not counted or compared.",
+                        "body": "Lines 1-100 are repeated at b.py:2-101. Blank lines, comments, imports and lines of only brackets or closing tags are not counted or compared.",
                         "rule": "OC-DUP-001",
+                        "lines": 100,
+                        "copies": 2,
                     }
                 ],
                 "skipped": [],
                 "errors": [],
+                "summary": {"blocks": 1, "linesOneCopy": 100, "linesAllCopies": 200},
             },
         )
         self.assertEqual(self.scan({"a.py": unique(99), "b.py": unique(99)})["findings"][0]["severity"], "minor")
 
-    def test_thirty_equal_lines_are_needed(self):
-        self.assertEqual(self.found({"a.py": unique(29), "b.py": unique(29)}), [])
-        self.assertEqual(self.found({"a.py": unique(30), "b.py": unique(30)}), [("a.py", 1, "Duplicated block of 30 lines", "Lines 1-30 are repeated at b.py:1-30.")])
-        self.assertEqual(self.found({"a.py": unique(59), "b.py": unique(59).replace("a29 =", "b =")}), [])
+    def test_ten_equal_lines_are_needed(self):
+        self.assertEqual(self.found({"a.py": unique(9), "b.py": unique(9)}), [])
+        self.assertEqual(self.found({"a.py": unique(10), "b.py": unique(10)}), [("a.py", 1, "Duplicated block of 10 lines", "Lines 1-10 are repeated at b.py:1-10.")])
+        self.assertEqual(self.found({"a.py": unique(19), "b.py": unique(19).replace("a9 =", "b =")}), [])
+
+    def test_the_lines_of_all_blocks(self):
+        self.assertEqual(self.scan({"a.py": unique(20), "b.py": unique(20), "c.py": unique(20), "d.go": unique(12, "b"), "e.go": unique(12, "b")})["summary"], {"blocks": 2, "linesOneCopy": 32, "linesAllCopies": 84})
+
+    def test_the_summaries_of_a_scan_leave_out_excluded_files(self):
+        def long(name):
+            return "def f():\n" + "".join(f" {name}({i})\n" for i in range(160))
+
+        blocks = {"a.go": unique(12), "b.go": unique(12), "old/a.go": unique(15, "b"), "old/b.go": unique(15, "b")}
+        root = temp_repo(self, {"a.py": long("a"), "old/b.py": long("b"), **blocks})
+        summaries = scan_everything(root, exclude=["old/**"], lookup=False)["summaries"]
+        self.assertEqual(summaries, {"complexity": {"complex": 0, "long": 1}, "docstrings": {"function": 1, "class": 0, "method": 0}, "duplicates": {"blocks": 1, "linesOneCopy": 12, "linesAllCopies": 24}})
+
+    def test_markup(self):
+        rows = [f"<p>{i}</p>" for i in range(10)]
+        page = "<!-- One\n<p>\n-->\n\n" + "\n</div>\n</a ></b>\n<!-- x -->\n".join(rows) + "\n<!-- open\n" + "\n".join(f"<i>{i}" for i in range(20))
+        self.assertEqual(self.found({"a.html": page, "b.htm": "\n".join(rows)}), [("a.html", 5, "Duplicated block of 10 lines", f"Lines 5-{5 + 9 * 4} are repeated at b.htm:1-10.")])
+        self.assertEqual(self.found({"a.html": "</div>\n" * 40, "b.html": "</div>\n" * 40}), [])
+        self.assertEqual(self.found({"a.html": "\n".join(rows).replace("0</p>", "0</p> <!-- openaunt:ignore -->"), "b.html": "\n".join(rows)}), [])
+
+    def test_configuration(self):
+        # Words that import something in other languages, and a pattern that starts a comment there.
+        steps = ["include: /*", "- /* @owner", "use: a", *(f"- run: {i}" for i in range(7))]
+        text = "---\n# One\n" + "\n  # More\n\n  ".join(steps) + "\n...\n"
+        self.assertEqual(self.found({"a.yml": text, "b.yaml": "\n".join(steps)}), [("a.yml", 3, "Duplicated block of 10 lines", f"Lines 3-{3 + 9 * 3} are repeated at b.yaml:1-10.")])
+        self.assertEqual(self.found({"a.yml": "# a\n---\n" * 40, "b.yml": "# a\n---\n" * 40}), [])
 
     def test_within_one_file(self):
         self.assertEqual(self.found({"a.go": unique(40) + "b\n" + unique(40)}), [("a.go", 1, "Duplicated block of 40 lines", "Lines 1-40 are repeated at a.go:42-81.")])
@@ -93,7 +123,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(len(self.found({"a.c": unique(40), "b.h": unique(40)})), 1)
 
     def test_the_ignore_marker(self):
-        marked = unique(40).replace("a0 = 0", "a0 = 0  # opencant:ignore")
+        marked = unique(40).replace("a0 = 0", "a0 = 0  # openaunt:ignore")
         self.assertEqual(self.found({"a.py": marked, "b.py": unique(40)}), [])
         # It counts only at the first place.
         self.assertEqual(len(self.found({"b.py": marked, "a.py": unique(40)})), 1)
@@ -134,7 +164,7 @@ class ScanTest(unittest.TestCase):
     def test_the_limit_on_the_number_of_lines(self):
         with mock.patch.object(duplicates, "MAX_TOTAL_LINES", 100):
             result = self.scan({"a.go": unique(60), "b.go": unique(60), "c.rs": unique(60)})
-        self.assertEqual(result, {"findings": [], "skipped": [{"path": "b.go", "reason": "over the limit of 100 lines to compare"}], "errors": []})
+        self.assertEqual(result, {"findings": [], "skipped": [{"path": "b.go", "reason": "over the limit of 100 lines to compare"}], "errors": [], "summary": {"blocks": 0, "linesOneCopy": 0, "linesAllCopies": 0}})
 
     def test_hostile_paths_are_cleaned(self):
         family = _Family()
@@ -180,9 +210,9 @@ class SearchTest(unittest.TestCase):
 
     def test_repetition_in_one_place(self):
         [clone] = _find_clones(["a"] * 30_000 + [None])
-        self.assertEqual((clone.length, len(clone.positions)), (30, 1000))
-        self.assertEqual(_find_clones(["a"] * 59 + [None]), [])
-        [clone] = _find_clones([str(i % 45) for i in range(112)] + [None])
+        self.assertEqual((clone.length, len(clone.positions)), (10, 3000))
+        self.assertEqual(_find_clones(["a"] * 19 + [None]), [])
+        [clone] = _find_clones([str(i % 45) for i in range(99)] + [None])
         self.assertEqual((clone.length, clone.positions), (45, [0, 45]))
 
 
@@ -200,7 +230,19 @@ class TimeTest(unittest.TestCase):
 
     def test_identical_lines_in_a_file(self):
         [finding] = self.timed({"a.py": "a = 1\n" * 30_000}, 30)["findings"]
-        self.assertIn("and 994 more", finding["body"])
+        self.assertIn("and 2994 more", finding["body"])
+
+    def test_a_large_repository(self):
+        """400 files of 4,000 lines, where every tenth line is common, with a block of 25 lines in each two files."""
+        chance = random.Random(1)
+        files = {}
+        for i in range(400):
+            lines = [f"x = {chance.randrange(50)};" if n % 10 == 0 else f"v{chance.randrange(200_000)} = f({n % 7});" for n in range(4000)]
+            at = chance.randrange(3900)
+            lines[at : at + 25] = [f"block{i // 2}_{n} = {n};" for n in range(25)]
+            files[f"d{i % 20}/a{i}.go"] = "\n".join(lines)
+        result = self.timed(files, 90)
+        self.assertEqual((result["summary"]["blocks"], {f["lines"] for f in result["findings"]}, result["skipped"]), (200, {25}, []))
 
     def test_large_identical_files(self):
         text = unique(60_000)
@@ -218,7 +260,7 @@ class TimeTest(unittest.TestCase):
 
     def test_random_input_never_raises(self):
         chance = random.Random(1)
-        tokens = ["/*", "*/", "//", "#", "import (", ")", "import a", "{", "a", "'''", "\n", "\n", "\r", "\0", "é", "<a>", "`", "opencant:ignore"]
+        tokens = ["/*", "*/", "//", "#", "import (", ")", "import a", "{", "a", "'''", "\n", "\n", "\r", "\0", "é", "<a>", "`", "openaunt:ignore"]
         files = {}
         for i in range(200):
             for extension in ("py", "ts", "go", "php"):

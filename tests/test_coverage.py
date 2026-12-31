@@ -7,8 +7,8 @@ import unittest
 from random import Random
 from unittest import mock
 
-from opencant import coverage
-from opencant.coverage import MAX_PATH, parse_report
+from openaunt import coverage
+from openaunt.coverage import MAX_PATH, parse_report
 
 COBERTURA = """<?xml version="1.0" ?>
 <coverage version="7.6.1" timestamp="1767000000000" lines-valid="7" lines-covered="4" line-rate="0.5714" branches-covered="1" branches-valid="2" branch-rate="0.5" complexity="0">

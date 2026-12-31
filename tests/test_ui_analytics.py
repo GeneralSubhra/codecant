@@ -7,10 +7,10 @@ from pathlib import Path
 from unittest import mock
 
 import test_ui_github as gh
-from opencant import gitdiff
-from opencant.gitdiff import git
-from opencant.ui.analytics import activity, delivery, review_metrics
-from opencant.ui.repo import HttpError, git_info, metrics
+from openaunt import gitdiff
+from openaunt.gitdiff import git
+from openaunt.ui.analytics import activity, delivery, review_metrics
+from openaunt.ui.repo import HttpError, git_info, metrics
 from test_gitdiff import write
 from test_ui_server import UiTestCase
 
@@ -179,12 +179,12 @@ class CopyAgeTest(gh.GithubTestCase):
         d = self.repositories(bare=origin.bare)
         repo = d.open()
         d.run(repo, {"kind": "secrets"})
-        noted = Path(d.copy(repo), ".git", "opencant-fetched")
+        noted = Path(d.copy(repo), ".git", "openaunt-fetched")
         fetched = noted.read_text() if noted.exists() else None
 
         # As if that was three weeks ago.
         then = datetime.now(timezone.utc) - timedelta(days=21)
-        write(d.copy(repo), {".git/opencant-fetched": then.isoformat()})
+        write(d.copy(repo), {".git/openaunt-fetched": then.isoformat()})
         shown = activity(d.copy(repo), 7)
         self.assertEqual((shown["end"], shown["start"]), (str(then.date()), str(then.date() - timedelta(days=6))))
         self.assertLess(abs(datetime.fromisoformat(fetched) - datetime.now(timezone.utc)), timedelta(minutes=2))
@@ -195,7 +195,7 @@ class CopyAgeTest(gh.GithubTestCase):
         self.assertEqual(insights["tags"][-1]["month"], str(then.date())[:7])
 
         # A copy from before this was noted: the time of git's own record, or an error.
-        os.remove(os.path.join(d.copy(repo), ".git", "opencant-fetched"))
+        os.remove(os.path.join(d.copy(repo), ".git", "openaunt-fetched"))
         record = os.path.join(d.copy(repo), ".git", "FETCH_HEAD")
         os.utime(record, (then.timestamp(), then.timestamp()))
         self.assertEqual(activity(d.copy(repo), 7)["end"], str(then.date()))

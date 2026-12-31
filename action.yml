@@ -1,4 +1,4 @@
-name: OpenCAnt
+name: OpenAunt
 description: Review a pull request with a Claude model and post the findings as comments
 inputs:
   anthropic-api-key:
@@ -9,7 +9,7 @@ inputs:
     default: ${{ github.token }}
   model:
     description: Claude model
-    default: claude-opus-5-6
+    default: claude-sonnet-5-6
   effort:
     description: low, medium, high, xhigh or max
     default: medium
@@ -80,11 +80,11 @@ runs:
           if [[ -n "$name" && ! "$name" =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]]; then clean+=(-u "$name"); fi
         done < <(env -0)
         # End of the same text.
-        directory=$(mktemp -d "$RUNNER_TEMP/opencant.XXXXXXXXXX")
+        directory=$(mktemp -d "$RUNNER_TEMP/openaunt.XXXXXXXXXX")
         trap '[ "$?" -eq 0 ] || rm -rf -- "$directory"' EXIT
         cd "$directory"
         if ! "${clean[@]}" python3 -I -c 'import sys; sys.exit(not (3, 11) <= sys.version_info[:2] <= (3, 13))'; then
-          echo "opencant: this action needs Python 3.11, 3.12 or 3.13 as python3, from outside the repository. Use a runner that has it, such as ubuntu-24.04, or add a step with actions/setup-python before this action" >&2
+          echo "openaunt: this action needs Python 3.11, 3.12 or 3.13 as python3, from outside the repository. Use a runner that has it, such as ubuntu-24.04, or add a step with actions/setup-python before this action" >&2
           exit 2
         fi
         export PIP_CONFIG_FILE=/dev/null PIP_NO_INPUT=1 PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -142,7 +142,7 @@ runs:
         trap 'rm -rf -- "$DIRECTORY"' EXIT
         # A file that is already there, such as one committed by the pull request, must not pass for the result of this run.
         if [ -n "$SARIF_FILE" ] && { [ -e "$SARIF_FILE" ] || [ -L "$SARIF_FILE" ]; }; then
-          echo "opencant: something already exists at the sarif-file path" >&2
+          echo "openaunt: something already exists at the sarif-file path" >&2
           exit 2
         fi
         args=()
@@ -152,11 +152,11 @@ runs:
         case "$SECURITY_ONLY" in
           true) args+=(--security-only) ;;
           false) ;;
-          *) echo "opencant: security-only must be true or false" >&2; exit 2 ;;
+          *) echo "openaunt: security-only must be true or false" >&2; exit 2 ;;
         esac
         if [ -n "$SARIF_FILE" ]; then args+=("--sarif=$SARIF_FILE"); fi
         # Python starts outside the repository, takes the tool from the action's own directory, and only then goes to the repository.
-        launcher='import os, sys; sys.path.append(sys.argv.pop(1)); from opencant.cli import main; os.chdir(sys.argv.pop(1)); sys.exit(main())'
+        launcher='import os, sys; sys.path.append(sys.argv.pop(1)); from openaunt.cli import main; os.chdir(sys.argv.pop(1)); sys.exit(main())'
         code=0
         (
           cd "$DIRECTORY"

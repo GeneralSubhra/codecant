@@ -15,17 +15,27 @@ from unittest import mock
 
 from test_gitdiff import junction, temp_dir, temp_repo, write
 
-import opencant.scanners
-from opencant.gitdiff import git
-from opencant.scanners import __main__ as command
-from opencant.scanners import complexity
-from opencant.scanners.complexity import ParserError, ParserProcess, clean, js_functions, python_functions, scan_complexity
+import openaunt.scanners
+from openaunt.gitdiff import git
+from openaunt.scanners import __main__ as command
+from openaunt.scanners import complexity, deadcode, docstrings, duplicates
+from openaunt.scanners.complexity import ParserError, ParserProcess, clean, js_functions, python_functions, scan_complexity
+from openaunt.scanners.deadcode import scan_deadcode
+from openaunt.scanners.docstrings import scan_docstrings
+from openaunt.scanners.duplicates import scan_duplicates
 
 
 def python(source):
     reason, functions = python_functions(source)
     assert reason is None, reason
     return {f.name: f.complexity for f in functions}
+
+
+def cognitive(source, file="a.py"):
+    """The cognitive complexity of each function that is measured by itself."""
+    reason, functions = python_functions(source) if file.endswith(".py") else js_functions(source, jsx=not file.endswith(".ts"), typescript=file.endswith((".ts", ".tsx")))
+    assert reason is None, reason
+    return {f.name: f.cognitive for f in functions if not f.inside}
 
 
 def js(source, file="a.tsx"):
@@ -227,13 +237,99 @@ function p() { return x << 1 < 2 }
         self.assertLess(time.monotonic() - start, 60)
 
 
+class CognitiveTest(unittest.TestCase):
+    def test_python(self):
+        for body, expected in {
+            "pass": 0,
+            "if a: pass": 1,
+            "if a: pass\n elif b: pass\n elif c: pass\n else: pass": 4,
+            # An `if` in an `else` is one more level, unlike an `elif`.
+            "if a: pass\n else:\n  if b: pass": 4,
+            "if a:\n  for b in c:\n   while d: pass": 6,
+            "for a in b: pass\n else: pass": 2,
+            "try: a\n except A:\n  if b: pass\n else: pass\n finally: pass": 3,
+            "with a:\n  if b: pass": 1,
+            "match a:\n  case 1: pass\n  case 2 if b: pass\n  case _:\n   if c: pass": 3,
+            "a if b else (c if d else e)": 3,
+            "a and b and c": 1,
+            "a and b or c and not (d or e)": 4,
+            "[a for a in b if c for d in e]": 0,
+            "assert a, b": 0,
+            "return lambda: a if b else c": 2,
+            "f(f())": 1,
+            "a.f()": 0,
+            "return\n def g():\n  if a: pass\n  g()": 3,
+        }.items():
+            with self.subTest(body):
+                self.assertEqual(cognitive(f"def f():\n {body}\n"), {"f": expected})
+
+    def test_python_functions_in_others(self):
+        self.assertEqual(cognitive("def f(a):\n 'Doc.'\n def g():\n  if b: pass\n return g\n"), {"f": 1})
+        self.assertEqual(cognitive("def f():\n if a:\n  class C:\n   def m(self):\n    if b: self.m()\n"), {"f": 1 + 3 + 1})
+        self.assertEqual(cognitive("if a:\n class C:\n  def m(self):\n   if b: m()\n  def n(cls): cls.n()\n"), {"m": 1, "n": 1})
+        self.assertEqual({f.name: (f.cognitive, f.inside) for f in python_functions("def f():\n if a: pass\n def g():\n  if b: pass\n")[1]}, {"f": (3, False), "g": (1, True)})
+
+    def test_javascript(self):
+        for body, expected in {
+            "a": 0,
+            "if (a) {} else if (b) {} else {}": 3,
+            "if (a) b; else if (c) d; else e": 3,
+            "if (a) b\nelse c\nif (d) e": 3,
+            "if (a) if (b) c; else d; if (e) f": 5,
+            "if (a) { if (b) { if (c) {} } }": 6,
+            "if (a)\n  b(function () { if (c) d })\nelse e": 2,
+            "for (;;) { a ? b : c }": 3,
+            "for await (const a of b) if (c) d": 3,
+            "while (a)\n  b()\nwhile (c)\n  d()": 2,
+            "do { if (a) {} } while (b)\nif (c) d": 4,
+            "if (x) do a(); while (b); else c": 4,
+            "switch (a) { case 1: if (b) c; default: }": 3,
+            "try { if (a) b } catch { if (c) d } finally { if (e) f }": 5,
+            "if (a) try { b } catch (e) { c } else d": 4,
+            "a && b && c": 1,
+            "a && b || c && d": 3,
+            "a || b && c || d": 2,
+            "a && (b || c) && d": 2,
+            "a = b && c, d && e": 2,
+            "a ||= b; a ??= c": 0,
+            "a ? b : c ? d : e": 3,
+            "a.map((x) => x ? 1 : 2); if (b) c": 3,
+            "const g = (a: () => void) => a && b\nif (a) b": 2,
+            "x: for (;;) { continue x }": 2,
+            "for (;;) { continue\nx }": 1,
+            "f(f())": 1,
+            "a.f()": 0,
+            "p.catch(a).if; ({ if: 1, else: 2 })": 0,
+            "const y = <A b={c && d}>{e ? <B/> : null}</A>": 2,
+        }.items():
+            with self.subTest(body):
+                self.assertEqual(cognitive(f"function f() {{\n{body}\n}}", "a.tsx")["f"], expected)
+
+    def test_javascript_functions_are_measured_by_themselves(self):
+        source = "function page() {\n  const render = () => { if (a) { render() } }\n  if (b) { on(function () { if (c) {} }) }\n}\nclass C { m() { this.m(); m() } }\nif (d) {}"
+        self.assertEqual(cognitive(source, "a.js"), {"page": 1, "render": 2, "anonymous": 1, "m": 1})
+
+    def test_deep_and_long_input_takes_linear_time(self):
+        chain = "def f():\n if a: pass\n" + " elif a: pass\n" * 500
+        nested = "".join(" " * i + f"def f{i}():\n" for i in range(95)) + (" " * 95 + "if a: pass\n") * 8000
+        for source in [chain * 100, nested, "def f():\n a = " + "b and c or " * 80_000 + "d"]:
+            start = time.monotonic()
+            self.assertIsNone(python_functions(source)[0])
+            self.assertLess(time.monotonic() - start, 20, source[:40])
+        for unit in ["if(a)", "if(a){}else ", "a?", "x=>", "do ", "a&&b||", "if(a)b\n", "else ", "=>a=", "for(;;)if(a);"]:
+            source = "function f(){" + unit * (1024 * 1024 // len(unit)) + "}"
+            start = time.monotonic()
+            self.assertIsNone(js_functions(source, jsx=False, typescript=False)[0])
+            self.assertLess(time.monotonic() - start, 30, unit)
+
+
 class ScanTest(unittest.TestCase):
     def scan(self, files):
         return scan_complexity(temp_repo(self, files))
 
     def test_thresholds(self):
         def branches(complexity):
-            return "function f() {" + "a&&b;" * (complexity - 1) + "}"
+            return "function f() {" + "a&&b;" * complexity + "}"
 
         def lines(count):
             return "def f():\n" + " a\n" * (count - 1)
@@ -251,6 +347,21 @@ class ScanTest(unittest.TestCase):
             findings = self.scan({file: source})["findings"]
             self.assertEqual([f["severity"] for f in findings], [severity] if severity else [])
 
+    def test_complex_and_long_functions_are_told_apart(self):
+        source = "def outer():\n" + " a and b\n" * 16 + "\ndef both():\n" + " a and b\n" * 160 + "\ndef flat():\n" + " a\n" * 160 + "\ndef around():\n def inner():\n" + "  a and b\n" * 160
+        result = self.scan({"a.py": source})
+        found = [(f["title"], f.get("rule"), f["severity"], f["cognitive"], f["cyclomatic"], f["lines"]) for f in result["findings"]]
+        self.assertEqual(found, [
+            ("Complex function outer", None, "minor", 16, 17, 17),
+            ("Complex function both", None, "major", 160, 161, 161),
+            ("Long function flat", "OC-LONG-001", "minor", 0, 1, 161),
+            ("Complex function around", None, "major", 160, 1, 162),
+            ("Long function inner", "OC-LONG-001", "minor", 160, 161, 161),
+        ])
+        self.assertEqual(result["summary"], {"complex": 3, "long": 2})
+        self.assertIn("counts for the function around it", result["findings"][-1]["body"])
+        self.assertEqual(result["findings"][0]["body"], "Its cyclomatic complexity is 17 and it is 17 lines long. It is reported for its cognitive complexity of 16, which grows with every break in the flow and faster with nested ones. Over 15 is reported, and over 30 as major.")
+
     def test_a_finding(self):
         result = self.scan({"src/a.ts": "\n\nconst load = () => {\n" + "a\n" * 400 + "}\n"})
         self.assertEqual(
@@ -262,12 +373,17 @@ class ScanTest(unittest.TestCase):
                         "line": 3,
                         "severity": "major",
                         "category": "quality",
-                        "title": "Complex function load",
-                        "body": "Its cyclomatic complexity is 1 and it is 402 lines long. A complexity over 15 or more than 150 lines is reported, and over 30 or more than 400 lines as major.",
+                        "title": "Long function load",
+                        "rule": "OC-LONG-001",
+                        "body": "Its cyclomatic complexity is 1 and it is 402 lines long. It is reported for its length only: more than 150 lines is reported, and more than 400 as major. Its cognitive complexity is 0.",
+                        "cognitive": 0,
+                        "cyclomatic": 1,
+                        "lines": 402,
                     }
                 ],
                 "skipped": [],
                 "errors": [],
+                "summary": {"complex": 0, "long": 1},
             },
         )
 
@@ -275,7 +391,7 @@ class ScanTest(unittest.TestCase):
         long = "def f():\n" + " a\n" * 160
         result = self.scan({"b.py": long + long.replace("f()", "x" * 100 + "()"), "a.py": long})
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.py", 1), ("b.py", 1), ("b.py", 162)])
-        self.assertEqual(result["findings"][2]["title"], "Complex function " + "x" * 79 + "…")
+        self.assertEqual(result["findings"][2]["title"], "Long function " + "x" * 79 + "…")
 
     def test_files_that_cannot_be_measured_are_skipped(self):
         long = "function f() {" + "\n" * 160 + "}"
@@ -289,7 +405,7 @@ class ScanTest(unittest.TestCase):
         root = temp_repo(self, {".gitignore": "ignored.py\n", "deleted.py": ""})
         write(root, {"ignored.py": "def", "untracked.py": "def"})
         os.remove(os.path.join(root, "deleted.py"))
-        self.assertEqual(scan_complexity(root), {"findings": [], "skipped": [{"path": "deleted.py", "reason": "missing or reached through a link"}], "errors": []})
+        self.assertEqual(scan_complexity(root), {"findings": [], "skipped": [{"path": "deleted.py", "reason": "missing or reached through a link"}], "errors": [], "summary": {"complex": 0, "long": 0}})
 
 
     def test_generated_and_minified_files_are_skipped(self):
@@ -297,12 +413,28 @@ class ScanTest(unittest.TestCase):
         minified = "function a(){" + "b&&c;" * 2000 + "}"
         files = {"a.js": minified, "b.min.mjs": long, "node_modules/c/d.js": long, "e_pb2.py": "# Generated by protoc.  DO NOT EDIT!\n", "f.js": "/** @generated */\n" + long, "g.js": long}
         result = self.scan(files)
-        self.assertEqual([(s["path"], s["reason"]) for s in result["skipped"]], [(file, "generated") for file in sorted(files) if file != "g.js"])
+        self.assertEqual([(s["path"], s["reason"]) for s in result["skipped"]], [(file, "vendored" if "/" in file else "generated") for file in sorted(files) if file != "g.js"])
         self.assertEqual([f["file"] for f in result["findings"]], ["g.js"])
+
+    def test_the_files_are_those_of_the_other_quality_scanners(self):
+        python, script = "def f():\n" + " a and b\n" * 160, "function f() {\n" + "a && b;\n" * 160 + "}"
+        tests = {"tests/a.py": python, "test_a.py": python, "conftest.py": python, "b/__tests__/a.js": script, "a.test.ts": script}
+        large = "function f() {\n" + "a && b;\n" * 60_000 + "}"
+        root = temp_repo(self, {**tests, "vendor/a.py": python, "a.py": python, "public/app.js": large})
+        result = scan_complexity(root)
+        self.assertEqual(([f["file"] for f in result["findings"]], result["skipped"]), (["a.py", "public/app.js"], [{"path": "vendor/a.py", "reason": "vendored"}]))
+        for scan in (scan_docstrings, scan_deadcode, scan_duplicates):
+            self.assertEqual(scan(root)["skipped"], result["skipped"])
+
+    def test_every_rule_has_a_title_for_its_group(self):
+        self.assertEqual(complexity.GROUP_TITLES, {"complexity": "Complex function", complexity.LONG: "Long function"})
+        self.assertEqual(set(docstrings.GROUP_TITLES), set(docstrings.RULES.values()))
+        self.assertEqual(set(deadcode.GROUP_TITLES), set(deadcode.RULES))
+        self.assertEqual(set(duplicates.GROUP_TITLES), {duplicates.RULE})
 
     def test_names_are_cleaned(self):
         [finding] = self.scan({"a.js": "x = { 'a\\\n\u202eb\x1b' () {" + "\n" * 160 + "} }"})["findings"]
-        self.assertEqual(finding["title"], "Complex function a\\  b ")
+        self.assertEqual(finding["title"], "Long function a\\  b ")
         self.assertEqual(clean("a\r\n\ud800\u2066b", 6), "a    b")
         self.assertEqual(clean("abcdef", 5), "abcd…")
 
@@ -339,8 +471,8 @@ class ScanTest(unittest.TestCase):
     def test_names_outside_the_repository_do_not_reach_the_file_system(self):
         root = temp_repo(self, {"a.py": ""})
         names = ["//host/share/a.py", "/a.py", "../a.py", "b/../../a.py", *(["C:/a.py", "C:a.py", "\\\\host\\share\\a.py", "..\\a.py"] if os.name == "nt" else [])]
-        with mock.patch("opencant.gitdiff.git", return_value="\0".join(names)), mock.patch("os.lstat", side_effect=AssertionError) as lstat, mock.patch("opencant.gitdiff.in_place", side_effect=AssertionError) as in_place:
-            result = list(opencant.scanners.tracked_texts(root, lambda name: True))
+        with mock.patch("openaunt.gitdiff.git", return_value="\0".join(names)), mock.patch("os.lstat", side_effect=AssertionError) as lstat, mock.patch("openaunt.gitdiff.in_place", side_effect=AssertionError) as in_place:
+            result = list(openaunt.scanners.tracked_texts(root, lambda name: True))
         self.assertEqual(result, [(name, "path is outside the repository", "") for name in sorted(names)])
         self.assertEqual((lstat.called, in_place.called), (False, False))
 
@@ -360,7 +492,7 @@ class ParserProcessTest(unittest.TestCase):
 
     def test_one_process_serves_all_files_and_ends_with_the_scan(self):
         with self.assertRaises(ZeroDivisionError), ParserProcess() as parser:
-            self.assertEqual(parser.run(python_functions, "def f(): a and b\n"), [None, [["f", 1, 1, 2]]])
+            self.assertEqual(parser.run(python_functions, "def f(): a and b\n"), [None, [["f", 1, 1, 2, 1, False]]])
             process = parser.process
             self.assertEqual(parser.run(python_functions, "def"), ["syntax error", []])
             self.assertIs(parser.process, process)
@@ -388,7 +520,7 @@ class ParserProcessTest(unittest.TestCase):
 
 class SyntaxTest(unittest.TestCase):
     def test_the_scanners_are_valid_python_3_11(self):
-        for file in Path(opencant.scanners.__file__).parent.glob("*.py"):
+        for file in Path(openaunt.scanners.__file__).parent.glob("*.py"):
             with self.subTest(file.name):
                 source = file.read_text(encoding="utf-8")
                 tree = ast.parse(source, feature_version=(3, 11))
@@ -406,7 +538,7 @@ class SyntaxTest(unittest.TestCase):
 class CommandTest(unittest.TestCase):
     def run_command(self, *args, cwd=None):
         env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
-        return subprocess.run([sys.executable, "-m", "opencant.scanners", *args], cwd=cwd, env=env, capture_output=True, encoding="utf-8")
+        return subprocess.run([sys.executable, "-m", "openaunt.scanners", *args], cwd=cwd, env=env, capture_output=True, encoding="utf-8")
 
     def test_the_command(self):
         # The modules of the working directory must not be imported.
@@ -414,7 +546,7 @@ class CommandTest(unittest.TestCase):
         root = temp_repo(self, {"a.py": "def f():\n" + " a\n" * 160, "json.py": marker, "queue.py": marker, "dataclasses.py": marker, "requirements.txt": "a\n"})
         run = self.run_command(".", "--offline", cwd=root)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertTrue(run.stdout.startswith("a.py:1  MINOR  quality  Complex function f\n  Its cyclomatic complexity is 1 and it is 161 lines long."), run.stdout)
+        self.assertTrue(run.stdout.startswith("a.py:1  MINOR  quality  Long function f\n  OC-LONG-001\n  Its cyclomatic complexity is 1 and it is 161 lines long."), run.stdout)
         self.assertTrue(run.stdout.endswith("\n1 finding(s).\n"))
         self.assertNotIn("Sending", run.stderr)
         self.assertIn("skipped OSV.dev: offline", run.stderr)

@@ -7,10 +7,10 @@ import unittest
 from unittest import mock
 from urllib.parse import urlencode
 
-from opencant.gitdiff import _excluded_files, git
-from opencant.scanners import antipatterns, crypto, iac, sast
-from opencant.scanners.run import KINDS, identified
-from opencant.ui.scans import path_filter, texts_of
+from openaunt.gitdiff import _excluded_files, git
+from openaunt.scanners import antipatterns, crypto, iac, sast
+from openaunt.scanners.run import KINDS, identified
+from openaunt.ui.scans import path_filter, texts_of
 from test_scanner_run import LODASH, MALWARE, Osv, advisory, npm_lock
 from test_ui_scans import FULL, OFF, ScanTestCase
 from test_ui_server import stored_run
@@ -95,9 +95,9 @@ class GroupTest(ViewTestCase):
         self.assertEqual(long["measures"], {"lines": 40, "copies": 2, "places": [{"file": "x, y.py", "line": 1, "end": 40}, {"file": "z.py", "line": 2, "end": 41}]})
         self.assertEqual((short["measures"]["lines"], short["measures"]["copies"], [p["file"] for p in short["measures"]["places"]]), (32, 8, [f"m{i}.py" for i in range(6)]))
         self.assertEqual([f["measures"]["copies"] for f in self.ask(d, url, "duplicates", sort="-copies")["findings"]], [8, 2])
-        self.assertEqual(d.get(f"{url}/report")["summaries"]["duplicates"], {"blocks": 2, "lines": 32 * 7 + 40})
+        self.assertEqual(d.get(f"{url}/report")["summaries"]["duplicates"], {"blocks": 2, "lines": 32 * 7 + 40, "linesAllCopies": 32 * 8 + 40 * 2, "linesOneCopy": 32 + 40})
         self.set_state(d, repo, [short], "dismissed")
-        self.assertEqual(d.get(f"{url}/report")["summaries"]["duplicates"], {"blocks": 1, "lines": 40})
+        self.assertEqual(d.get(f"{url}/report")["summaries"]["duplicates"], {"blocks": 1, "lines": 40, "linesAllCopies": 80, "linesOneCopy": 40})
 
     def test_dead_code_antipatterns_and_problems_of_the_model_have_groups(self):
         d, repo, run = self.scanned({"app.py": "import os\nimport re\n\n\ndef f(a=[]):\n    a.append(1)\n    return a\n", "b.py": "import sys\n\n\ndef g(x):\n    return x == None\n"})
@@ -229,19 +229,19 @@ class FilterTest(ViewTestCase):
 class FunnelTest(ViewTestCase):
     def test_the_steps_with_and_without_a_triage_and_with_findings_that_were_set_aside(self):
         d, repo, run, url = self.stored()
-        self.assertEqual(self.ask(d, url)["funnel"], {"found": 6, "open": 6, "judged": 0, "notFalsePositive": None, "severe": 4})
+        self.assertEqual(self.ask(d, url)["funnel"], {"found": 6, "testCode": 0, "open": 6, "judged": 0, "notFalsePositive": None, "severe": 4})
         self.set_state(d, repo, run["findings"][:1], "dismissed")
         self.set_state(d, repo, run["findings"][4:5], "false_positive")
-        self.assertEqual(self.ask(d, url, severity="minor", page=9)["funnel"], {"found": 6, "open": 4, "judged": 0, "notFalsePositive": None, "severe": 3})
+        self.assertEqual(self.ask(d, url, severity="minor", page=9)["funnel"], {"found": 6, "testCode": 0, "open": 4, "judged": 0, "notFalsePositive": None, "severe": 3})
 
         verdicts = {1: "false_positive", 2: "false_positive", 3: "real", 5: "real"}
         d, repo, run, url = self.stored([{**f, **(verdict(verdicts[f["line"]]) if f["line"] in verdicts else {})} for f in STATIC])
-        self.assertEqual(self.ask(d, url)["funnel"], {"found": 6, "open": 6, "judged": 4, "notFalsePositive": 4, "severe": 2})
+        self.assertEqual(self.ask(d, url)["funnel"], {"found": 6, "testCode": 0, "open": 6, "judged": 4, "notFalsePositive": 4, "severe": 2})
         judged = [f for f in run["findings"] if f["line"] in verdicts]
         self.set_state(d, repo, judged, "dismissed")
         # A triage was run, although none of the open ones has a verdict.
-        self.assertEqual(self.ask(d, url, state="aside")["funnel"], {"found": 6, "open": 2, "judged": 0, "notFalsePositive": 2, "severe": 1})
-        self.assertEqual(self.ask(d, url, "iac")["funnel"], {"found": 0, "open": 0, "judged": 0, "notFalsePositive": None, "severe": 0})
+        self.assertEqual(self.ask(d, url, state="aside")["funnel"], {"found": 6, "testCode": 0, "open": 2, "judged": 0, "notFalsePositive": 2, "severe": 1})
+        self.assertEqual(self.ask(d, url, "iac")["funnel"], {"found": 0, "testCode": 0, "open": 0, "judged": 0, "notFalsePositive": None, "severe": 0})
 
 
 class GroupStateTest(ViewTestCase):
@@ -330,12 +330,13 @@ class PackageViewTest(ViewTestCase):
         })
         self.assertEqual((shown["tool"]["cvss"]["vector"], shown["tool"]["severity"]), (CRITICAL, "minor"))
         # The number of the scanner, in which the malicious one has no severity.
-        self.assertEqual(run["summaries"], {"sca": {"vulnerablePackages": {"critical": 1, "high": 1, "medium": 1, "low": 0, "null": 2}, "packagesByRelation": {"direct": 1, "transitive": 0, "unknown": 6}, "vulnerablePackagesByRelation": {"direct": 1, "transitive": 0, "unknown": 4}}})
+        quality = {"complexity": {"complex": 0, "long": 0}, "docstrings": {"function": 0, "class": 0, "method": 0}, "duplicates": {"blocks": 0, "linesOneCopy": 0, "linesAllCopies": 0}}
+        self.assertEqual(run["summaries"], {"sca": {"vulnerablePackages": {"critical": 1, "high": 1, "medium": 1, "low": 0, "null": 2}, "packagesByRelation": {"direct": 1, "transitive": 0, "unknown": 6}, "vulnerablePackagesByRelation": {"direct": 1, "transitive": 0, "unknown": 4}}, **quality})
         self.assertEqual(d.get(f"{url}/report")["summaries"]["sca"], {"malicious": 1, "critical": 1, "high": 1, "medium": 1, "low": 0, "none": 1})
         # Not in the lists of runs, and nothing without a lookup.
         self.assertNotIn("summaries", d.get("/runs")["runs"][0])
         off = d.run(repo, OFF)
-        self.assertEqual((off["summaries"], d.get(f"/repos/{repo['id']}/scans/{off['id']}/report")["summaries"]["sca"]), ({}, None))
+        self.assertEqual((off["summaries"], d.get(f"/repos/{repo['id']}/scans/{off['id']}/report")["summaries"]["sca"]), (quality, None))
 
     def test_a_malicious_package_with_a_score_counts_once(self):
         lock = npm_lock(("evil", "2.0.0", "MIT", {}))
@@ -398,7 +399,7 @@ class PackageViewTest(ViewTestCase):
 
 class CardTest(ViewTestCase):
     def test_what_the_cards_say_without_a_number(self):
-        with mock.patch("opencant.scanners.run.scan_sast", side_effect=OSError("x")):
+        with mock.patch("openaunt.scanners.run.scan_sast", side_effect=OSError("x")):
             d, repo, _ = self.scanned()
             run = d.run(repo, OFF)
         report = d.get(f"/repos/{repo['id']}/scans/{run['id']}/report")
@@ -407,7 +408,7 @@ class CardTest(ViewTestCase):
         self.assertEqual(report["scan"]["errors"], {"sast": ["This scanner failed; the terminal has the details."]})
 
         # A scan that failed as a whole found nothing, which is not the same as no problem.
-        with mock.patch("opencant.ui.server.scan_everything", side_effect=OSError("x")):
+        with mock.patch("openaunt.ui.server.scan_everything", side_effect=OSError("x")):
             failed = d.run(repo, FULL)
         report = d.get(f"/repos/{repo['id']}/scans/{failed['id']}/report")
         self.assertEqual({entry["status"] for entry in report["kinds"]}, {"failed"})
@@ -444,7 +445,7 @@ class AccessTest(ViewTestCase):
         self.assertEqual(files(), before)
 
     def test_the_page_names_every_kind_and_uses_no_forbidden_construct(self):
-        public = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "opencant", "ui", "public")
+        public = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "openaunt", "ui", "public")
         with open(os.path.join(public, "app.js"), encoding="utf-8") as f:
             page = f.read()
         [names] = re.findall(r"const FINDING_KINDS = \{(.*?)\n\};", page, re.DOTALL)

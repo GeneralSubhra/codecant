@@ -9,11 +9,11 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from opencant import gitdiff
-from opencant.gitdiff import GitError, collect_changes, git, new_lines, parse_diff
+from openaunt import gitdiff
+from openaunt.gitdiff import GitError, collect_changes, git, new_lines, parse_diff
 
 
-def temp_dir(test, prefix="opencant-"):
+def temp_dir(test, prefix="openaunt-"):
     """A directory removed when the test ends."""
     directory = tempfile.TemporaryDirectory(prefix=prefix)
     test.addCleanup(directory.cleanup)
@@ -395,7 +395,7 @@ class FullCollectionTest(unittest.TestCase):
 
 class GitTest(unittest.TestCase):
     def test_every_command_gets_the_settings_and_the_environment(self):
-        with spawned() as commands, mock.patch.dict(os.environ, {"OPENCANT_TEST": "kept"}):
+        with spawned() as commands, mock.patch.dict(os.environ, {"OPENAUNT_TEST": "kept"}):
             git(".", "version")
         [(command, options)] = commands
         self.assertEqual(command, [
@@ -406,11 +406,11 @@ class GitTest(unittest.TestCase):
             "version",
         ])
         env = options["env"]
-        self.assertEqual((env["GIT_NO_LAZY_FETCH"], env["GIT_OPTIONAL_LOCKS"], env["OPENCANT_TEST"]), ("1", "0", "kept"))
+        self.assertEqual((env["GIT_NO_LAZY_FETCH"], env["GIT_OPTIONAL_LOCKS"], env["OPENAUNT_TEST"]), ("1", "0", "kept"))
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
 
     def test_no_command_gets_a_key_or_token_except_as_git_configuration(self):
-        secrets = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "GITHUB_TOKEN", "GH_TOKEN", "OPENCANT_GITHUB_CLIENT_SECRET"]
+        secrets = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "GITHUB_TOKEN", "GH_TOKEN", "OPENAUNT_GITHUB_CLIENT_SECRET"]
         # How a caller hands a token to git.
         header = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "Authorization: Basic abc"}
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {**dict.fromkeys(secrets, "secret"), **header}):
@@ -464,7 +464,7 @@ class GitTest(unittest.TestCase):
         for name in list(env):
             if name.lower() == "nodefaultcurrentdirectoryinexepath":
                 del env[name]
-        collect = "import os; from opencant.gitdiff import collect_changes; print(len(collect_changes(os.getcwd())['files']))"
+        collect = "import os; from openaunt.gitdiff import collect_changes; print(len(collect_changes(os.getcwd())['files']))"
         for first in [None, "", ".", "bin", root, os.path.join(root, "bin")]:
             path = env["PATH"] if first is None else first + os.pathsep + env["PATH"]
             result = subprocess.run([sys.executable, "-c", collect], cwd=root, env={**env, "PATH": path}, capture_output=True, text=True)

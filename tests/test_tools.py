@@ -6,15 +6,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-from opencant import tools
-from opencant.gitdiff import collect_changes, git, long_path, real_path
-from opencant.tools import grep, list_files, make_tools, read_file, read_guidance
+from openaunt import tools
+from openaunt.gitdiff import collect_changes, git, long_path, real_path
+from openaunt.tools import grep, list_files, make_tools, read_file, read_guidance
 from test_gitdiff import junction, paths, spawned, temp_dir, temp_repo, write
 
 windows_only = unittest.skipIf(sys.platform != "win32", "Windows only")
 OUTSIDE = r"\Apath is outside the repository\Z"
-RULES = ".opencant/rules.md"
-LEARNINGS = ".opencant/learnings.md"
+RULES = ".openaunt/rules.md"
+LEARNINGS = ".openaunt/learnings.md"
 
 
 class ToolsTest(unittest.TestCase):
@@ -68,7 +68,7 @@ class ToolsTest(unittest.TestCase):
     @windows_only
     def test_junctions_do_not_expose_ignored_files_git_or_files_outside_the_repository(self):
         root = temp_repo(self, {".gitignore": "secretsdir/\n", "a.js": "needle\n", "d/key": "needle public\n"})
-        outside = temp_dir(self, "opencant-outside-")
+        outside = temp_dir(self, "openaunt-outside-")
         write(root, {"secretsdir/key": "needle hidden\n"})
         write(outside, {"cred.txt": "needle outside\n"})
         shutil.rmtree(os.path.join(root, "d"))
@@ -237,11 +237,11 @@ class ReadGuidanceTest(unittest.TestCase):
         self.assertRegex(result["skipped"][0]["reason"], r"ignored by git.*, not applied\Z")
 
     def test_does_not_follow_a_link_out_of_the_repository_or_to_an_ignored_file(self):
-        outside = temp_dir(self, "opencant-outside-")
+        outside = temp_dir(self, "openaunt-outside-")
         write(outside, {"rules.md": "outside\n"})
         root = temp_repo(self, {".gitignore": "private/\n"})
         write(root, {"private/rules.md": "hidden\n"})
-        link = os.path.join(root, ".opencant")
+        link = os.path.join(root, ".openaunt")
         for target in [outside, os.path.join(root, "private")]:
             # A junction on Windows, which needs no special rights.
             (junction if sys.platform == "win32" else lambda l, t: os.symlink(t, l))(link, target)

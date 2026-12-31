@@ -5,11 +5,11 @@ import re
 from pathlib import Path
 from unittest import TestCase, main, mock
 
-from opencant.scanners.dependencies import UNPINNED
-from opencant.scanners.run import KINDS, identified
-from opencant.ui import server as ui_server
-from opencant.ui import trends
-from opencant.ui.store import MAX_RUNS, iso_date, now_ms
+from openaunt.scanners.dependencies import UNPINNED
+from openaunt.scanners.run import KINDS, identified
+from openaunt.ui import server as ui_server
+from openaunt.ui import trends
+from openaunt.ui.store import MAX_RUNS, iso_date, now_ms
 from test_gitdiff import write
 from test_ui_hotlist import FULL, found, scored
 from test_ui_scans import OFF, ScanTestCase
@@ -482,7 +482,7 @@ class ReportsTest(ScanTestCase):
         routes = [("GET", "/reports/fixed"), ("GET", "/reports/quality"), ("POST", "/print-views")]
         self.assertEqual({(m, p) for m, p, _ in ui_server.ROUTES if re.search("/reports/|/print-views", p)}, {(m, f"/api{p}") for m, p in routes})
         for method, target in routes:
-            for headers in ({}, {"X-OpenCAnt-Token": "x"}):
+            for headers in ({}, {"X-OpenAunt-Token": "x"}):
                 self.assertEqual(d.api(method, target, {}, headers=headers)[0], 401, target)
             self.assertRegex(ui_server.__doc__, rf"(?m)^{method} +/api{target} ")
         self.assertEqual((self.fixed(d)["fixed"]["total"], len(d.get("/reports/quality")["kinds"])), (1, 5))

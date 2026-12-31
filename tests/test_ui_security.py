@@ -10,15 +10,15 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import addModuleCleanup, main, mock
 
-from opencant import recon
-from opencant.dast import CHECKS, Response
-from opencant.gitdiff import git, read_text
-from opencant.scanners.iac import RULES
-from opencant.scanners.run import KINDS
-from opencant.ui import ownership
-from opencant.ui import server as ui_server
-from opencant.ui.inventory import iac_type
-from opencant.ui.store import MAX_WEB_CHECKS, Store, iso_date, now_ms
+from openaunt import recon
+from openaunt.dast import CHECKS, Response
+from openaunt.gitdiff import git, read_text
+from openaunt.scanners.iac import RULES
+from openaunt.scanners.run import KINDS
+from openaunt.ui import ownership
+from openaunt.ui import server as ui_server
+from openaunt.ui.inventory import iac_type
+from openaunt.ui.store import MAX_WEB_CHECKS, Store, iso_date, now_ms
 from test_audit import TEN, candidate, entry, fake_stage, surface
 from test_dast import SECRET as PLANTED_VALUE
 from test_dast import TLS, Web, page, redirect, secure_site
@@ -28,7 +28,7 @@ from test_ui_github import GithubDashboard, GithubTestCase, Origin
 from test_ui_scans import FULL, OFF, ScanTestCase
 from test_ui_server import UiTestCase, finding, stored_run
 
-PROOF = "/.well-known/opencant-verify.txt"
+PROOF = "/.well-known/openaunt-verify.txt"
 DAY = 24 * 60 * 60 * 1000
 NO_COUNTS = {"critical": 0, "major": 0, "minor": 0}
 
@@ -269,7 +269,7 @@ class WebCheckTest(WebTestCase):
         d = self.dashboard(web=Web({f"{scheme}://site.test:{port}/": ConnectionRefusedError(111, "refused") for scheme, port in [("https", 443), ("http", 80)]}))
         check = check_and_wait(d)
         self.assertEqual((check["status"], len(check["errors"]) > 0, check["target"]["front_status"]), ("failed", True, None))
-        with mock.patch("opencant.dast.summarise_site", side_effect=RuntimeError("C:/private")):
+        with mock.patch("openaunt.dast.summarise_site", side_effect=RuntimeError("C:/private")):
             check = check_and_wait(d)
         self.assertEqual((check["status"], check["errors"], check["counts"]), ("failed", ["The check failed; the terminal has the details."], NO_COUNTS))
         with mock.patch.object(d.store, "save_web_check", side_effect=PermissionError(13, "x")):
@@ -283,7 +283,7 @@ class WebCheckTest(WebTestCase):
                 raise PermissionError(13, "x")
             save(check)
 
-        with mock.patch.object(d.store, "save_web_check", once), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+        with mock.patch.object(d.store, "save_web_check", once), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
             check = check_and_wait(d)
         self.assertIn("could not be saved", check["errors"][-1])
         self.assertEqual((d.get("/web-targets")["targets"][0]["newestCheck"]["status"], d.api("DELETE", f"/web-checks/{check['id']}")[0]), ("failed", 200))
@@ -309,7 +309,7 @@ class WebCheckTest(WebTestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         # None is the way to the network. The other scheme is on port 443, where another program can listen.
-        with mock.patch.dict("opencant.dast.PORTS", {"https": server.server_port}):
+        with mock.patch.dict("openaunt.dast.PORTS", {"https": server.server_port}):
             d = self.dashboard(web=None)
             check = check_and_wait(d, add_target(d, f"http://127.0.0.1:{server.server_port}"))
         self.assertEqual((check["status"], check["target"]["front_status"], asked), ("done", 200, ["/", "/.well-known/security.txt"]))
@@ -334,11 +334,11 @@ class TargetTest(WebTestCase):
         with open(os.path.join(d.home, "web-targets", name), encoding="utf-8") as f:
             stored = json.load(f)
         self.assertRegex(stored["token"], r"\A[0-9a-f]{32}\Z")
-        line = f"opencant-verify={stored['token']}"
+        line = f"openaunt-verify={stored['token']}"
         self.assertEqual(target, {
             "id": target["id"], "origin": "https://www.site.test:443", "scheme": "https", "host": "www.site.test", "port": 443, "environment": "non_production", "label": "<b>Shop</b>", "createdAt": target["createdAt"],
             "verification": {"verified": False, "method": None, "at": None, "reason": None}, "repoId": repo["id"], "repoName": repo["name"], "newestCheck": None,
-            "publish": {"dns": {"type": "TXT", "names": ["_opencant-verify.www.site.test", "_opencant-verify.site.test"], "value": line}, "file": {"url": f"https://www.site.test:443{PROOF}", "path": PROOF, "content": line}},
+            "publish": {"dns": {"type": "TXT", "names": ["_openaunt-verify.www.site.test", "_openaunt-verify.site.test"], "value": line}, "file": {"url": f"https://www.site.test:443{PROOF}", "path": PROOF, "content": line}},
         })
         self.assertNotIn(PLANTED_VALUE, json.dumps(stored))
         self.assertEqual(d.get(f"/web-targets/{target['id']}"), answer)
@@ -402,7 +402,7 @@ class TargetTest(WebTestCase):
             d = self.dashboard(txt=dns, web=web)
             target = add_target(d, "https://a.www.site.test", verify=False)
             value = target["publish"]["dns"]["value"]
-            dns.records = {f"_opencant-verify.{name}": ["v=spf1 -all", value], "site.test": [value]}
+            dns.records = {f"_openaunt-verify.{name}": ["v=spf1 -all", value], "site.test": [value]}
             found = self.verify(d, target)
             self.assertEqual((found["verified"], found["method"], found["reason"], web.asked), (True, "dns", None, []), name)
             self.assertRegex(found["at"], r"\A\d{4}-.*Z\Z")
@@ -426,12 +426,12 @@ class TargetTest(WebTestCase):
         d = self.dashboard(txt=dns, web=web)
         target = add_target(d, verify=False)
         other = add_target(d, "https://other.test", verify=False)
-        line, file, name = target["publish"]["file"]["content"], f"https://site.test:443{PROOF}", "_opencant-verify.site.test"
+        line, file, name = target["publish"]["file"]["content"], f"https://site.test:443{PROOF}", "_openaunt-verify.site.test"
         for records, answer, reason in [
             ([], Response(404), "DNS record: record not found. File: file not found (status 404)."),
             (["v=spf1 -all"], Response(200, [], b"<html>" + line.encode()), "DNS record: record not found. File: value mismatch."),
             ([other["publish"]["dns"]["value"]], Response(200, [], other["publish"]["dns"]["value"].encode()), "DNS record: value mismatch. File: value mismatch."),
-            ([line.upper(), line + "0", line[:-1], "opencant-verify=\u00e9\ud800"], Response(200, [], b"\xff\xfe\0"), "DNS record: value mismatch. File: value mismatch."),
+            ([line.upper(), line + "0", line[:-1], "openaunt-verify=\u00e9\ud800"], Response(200, [], b"\xff\xfe\0"), "DNS record: value mismatch. File: value mismatch."),
             (["\u00e9", ""], Response(200, [], b""), "DNS record: record not found. File: value mismatch."),
             ([], Response(200, [], line.encode() + b" " * 5000), "DNS record: record not found. File: value mismatch."),
             ([], Response(200, [], line.encode(), True), "DNS record: record not found. File: value mismatch."),
@@ -443,7 +443,7 @@ class TargetTest(WebTestCase):
             web.pages = {file: answer, f"https://evil.test:443{PROOF}": Response(200, [], line.encode())}
             found = self.verify(d, target)
             self.assertEqual((found["verified"], found["method"], found["reason"]), (False, None, reason))
-        self.assertEqual(set(web.asked), {file})
+        self.assertEqual(set(web.asked), {f"https://site.test:443{path}" for path in ownership.FILES})
         dns.error = RuntimeError(PLANTED_VALUE)
         self.assertRegex(self.verify(d, target)["reason"], r"\ADNS record: the lookup failed\. ")
         status, answer = d.api("POST", f"/web-targets/{target['id']}/checks")
@@ -501,7 +501,7 @@ class TargetTest(WebTestCase):
             target = add_target(d, verify=False)
             token = target["publish"]["file"]["content"].partition("=")[2]
             self.verify(d, target)
-            with mock.patch.object(d.store, "save_web_target", side_effect=PermissionError(13, "x", "file")), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+            with mock.patch.object(d.store, "save_web_target", side_effect=PermissionError(13, "x", "file")), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
                 self.assertEqual(d.api("POST", f"/web-targets/{target['id']}/verify")[0], 500)
         self.assertTrue(self.log)
         for text in [stderr.getvalue(), stdout.getvalue(), *map(repr, self.log)]:
@@ -514,15 +514,15 @@ class TargetTest(WebTestCase):
             asked.append((scheme, host, path))
             return Response(200, [], json.dumps({"Status": 0, "Answer": answer}).encode())
 
-        name = "_opencant-verify.site.test"
-        answer = [{"name": name, "type": 16, "TTL": 1, "data": '"opencant-" "verify=1"'}, {"name": name, "type": 16, "data": '"other"'}]
-        with mock.patch("opencant.recon._Service.__call__", service, create=True):
-            self.assertEqual(ownership.look_up_txt(name), ["opencant-verify=1", "other"])
+        name = "_openaunt-verify.site.test"
+        answer = [{"name": name, "type": 16, "TTL": 1, "data": '"openaunt-" "verify=1"'}, {"name": name, "type": 16, "data": '"other"'}]
+        with mock.patch("openaunt.recon._Service.__call__", service, create=True):
+            self.assertEqual(ownership.look_up_txt(name), ["openaunt-verify=1", "other"])
             self.assertEqual(asked, [("https", "cloudflare-dns.com", f"/dns-query?name={name}&type=TXT")])
             # What a CNAME leads to belongs to someone else. The case of a name and one dot at its end mean nothing.
             answer = [
-                {"name": name, "type": 5, "data": "saas.example.net."}, {"name": "saas.example.net.", "type": 16, "data": '"opencant-verify=1"'}, {"name": f"{name}..", "type": 16, "data": '"two dots"'},
-                {"type": 16, "data": '"no name"'}, {"name": None, "type": 16, "data": '"none"'}, {"name": "_OPENCANT-verify.Site.test.", "type": 16, "data": '"mine"'},
+                {"name": name, "type": 5, "data": "saas.example.net."}, {"name": "saas.example.net.", "type": 16, "data": '"openaunt-verify=1"'}, {"name": f"{name}..", "type": 16, "data": '"two dots"'},
+                {"type": 16, "data": '"no name"'}, {"name": None, "type": 16, "data": '"none"'}, {"name": "_OPENAUNT-verify.Site.test.", "type": 16, "data": '"mine"'},
             ]
             self.assertEqual(ownership.look_up_txt(name), ["mine"])
             self.assertEqual(ownership.look_up_txt(f"{name.upper()}."), ["mine"])
@@ -550,10 +550,10 @@ class TargetTest(WebTestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         target["port"] = server.server_port
-        line = b"opencant-verify=" + b"0" * 32
+        line = b"openaunt-verify=" + b"0" * 32
         for body, expected in [(line + b"\n", None), (line + b"\n" * 100_000, "value mismatch"), (None, "the site redirects to another address, which is not followed")]:
-            with mock.patch("opencant.recon._Service", wraps=recon._Service) as service:
-                self.assertEqual(ownership._ask_site(target, None), expected)
+            with mock.patch("openaunt.recon._Service", wraps=recon._Service) as service:
+                self.assertEqual(ownership._ask_file(target, None, PROOF), expected)
             # Which reads no more than that.
             service.assert_called_once_with("text/plain", 4096)
         self.assertEqual(asked, [(PROOF, "opencant-passive-check")] * 3)
@@ -562,7 +562,7 @@ class TargetTest(WebTestCase):
 class VerificationTest(UiTestCase):
     """The limits of one verification, and what happens when it cannot be completed."""
 
-    LINE = "opencant-verify=" + "0" * 32
+    LINE = "openaunt-verify=" + "0" * 32
 
     def test_the_file_is_not_fetched_from_an_internal_address(self):
         for address in ["127.0.0.1", "192.168.1.1", "169.254.169.254", "64:ff9b::a9fe:a9fe"]:
@@ -572,17 +572,17 @@ class VerificationTest(UiTestCase):
             connect.assert_not_called()
 
     def test_a_failed_lookup_does_not_hide_the_record_of_a_parent(self):
-        records = {"_opencant-verify.site.test": [self.LINE]}
+        records = {"_openaunt-verify.site.test": [self.LINE]}
 
         def txt(name):
-            if name == "_opencant-verify.a.site.test":
+            if name == "_openaunt-verify.a.site.test":
                 raise recon._Failure("the DNS status is 2")
             return records.get(name, [])
 
         target = {**stored_target("20250101T000000002Z-00000000"), "host": "a.site.test"}
         self.assertEqual(ownership._ask_dns(target, txt), None)
-        for values in [[], ["opencant-verify=1"]]:
-            records["_opencant-verify.site.test"] = values
+        for values in [[], ["openaunt-verify=1"]]:
+            records["_openaunt-verify.site.test"] = values
             self.assertEqual(ownership._ask_dns(target, txt), "the lookup failed")
 
     def test_an_old_proof_is_kept_when_the_lookup_fails(self):
@@ -659,7 +659,7 @@ class VerificationTest(UiTestCase):
             status, answer = d.api("POST", url)
             self.assertEqual(status, 429)
             self.assertRegex(answer["error"], r"wait ([1-9]|10) second\(s\)")
-        self.assertEqual((len(calls), web.asked), (1, [f"https://site.test:443{PROOF}"]))
+        self.assertEqual((len(calls), web.asked), (2, [f"https://site.test:443{path}" for path in ownership.FILES]))
         self.assertEqual(d.api("POST", f"/web-targets/{other['id']}/verify")[0], 200)
 
     def test_a_verification_has_a_deadline(self):
@@ -676,15 +676,15 @@ class VerificationTest(UiTestCase):
         target = {**stored_target("20250101T000000004Z-00000000", verification={"verified": False}), "host": "a." * 124 + "com"}
         with mock.patch.object(time, "monotonic", lambda: clock[0]):
             found = ownership.verify(target, slow, site)
-        self.assertLessEqual(clock[0] - 1000, 30)
+        self.assertLessEqual(clock[0] - 1000, 60)
         self.assertEqual(found["reason"], "DNS record: the lookups took too long. File: no answer, it took too long.")
 
     def test_only_one_line_ending_is_ignored(self):
         def service(self, scheme, host, port, path, timeout):
-            return Response(200, [], json.dumps({"Status": 0, "Answer": [{"name": "_opencant-verify.site.test", "type": 16, "data": data}]}).encode())
+            return Response(200, [], json.dumps({"Status": 0, "Answer": [{"name": "_openaunt-verify.site.test", "type": 16, "data": data}]}).encode())
 
         for data, expected in [(f'"{self.LINE}"', None), (f'" {self.LINE}"', "value mismatch"), (f'"{self.LINE}\\000"', "value mismatch"), (f'"{self.LINE} "', "value mismatch")]:
-            with mock.patch("opencant.recon._Service.__call__", service, create=True):
+            with mock.patch("openaunt.recon._Service.__call__", service, create=True):
                 self.assertEqual(ownership._ask_dns(stored_target(), ownership.look_up_txt), expected, data)
         for end, expected in [("", None), ("\n", None), ("\r\n", None), ("\n\n", "value mismatch"), (" ", "value mismatch"), (" \n", "value mismatch"), ("\0", "value mismatch")]:
             web = Web({f"https://site.test:443{PROOF}": Response(200, [], (self.LINE + end).encode())})
@@ -746,7 +746,7 @@ class AuditTest(AuditTestCase):
     def test_an_audit_is_stored_with_its_map_findings_and_usage(self):
         d, repo, audit = self.audited()
         self.assertEqual((audit["kind"], audit["status"], audit["errors"], audit["branch"], audit["commit"]), ("audit", "done", [], repo["branch"], git(repo["path"], "rev-parse", "HEAD").strip()))
-        self.assertEqual(audit["options"], {"maxCalls": 100, "focus": [], "model": "claude-opus-5-6", "effort": "medium", "exclude": []})
+        self.assertEqual(audit["options"], {"maxCalls": 100, "focus": [], "model": "claude-sonnet-5-6", "effort": "medium", "exclude": []})
         self.assertEqual(audit["surface"], surface(entry("src/a.py", 1)))
         self.assertEqual(audit["usage"], {"requests": 4, "calls": 4, "maxCalls": 100, "inputTokens": 0, "outputTokens": 0, "candidates": 2, "verified": 2, "dropped": 0})
         self.assertEqual((audit["counts"], audit["risk"]), ({"critical": 1, "major": 1, "minor": 0}, "High"))
@@ -762,6 +762,7 @@ class AuditTest(AuditTestCase):
         self.assertEqual(row, {
             "repoId": repo["id"], "repoName": repo["name"], "runId": audit["id"], "startedAt": audit["startedAt"], "finishedAt": audit["finishedAt"], "branch": repo["branch"], "commit": audit["commit"], "status": "done",
             "counts": audit["counts"], "entryPoints": 1, "calls": 4, "maxCalls": 100, "errorCount": 0,
+            "model": "claude-sonnet-5-6", "provider": audit["provider"],
             "auditStatus": "complete", "coverage": {"groups_examined": 1, "groups_total": 1, "files_read": 0, "files_in_scope": 2, "requests_sent": 4, "request_cap": 100, "refuted": 0},
         })
         self.assertEqual(audit["coverage"]["files_read"], [])
@@ -798,7 +799,7 @@ class AuditTest(AuditTestCase):
         url = f"/repos/{repo['id']}"
         d.api("PUT", f"{url}/config", {"exclude": ["b.py"], "effort": "low"})
         preview = d.get(f"{url}/audits/preview")
-        self.assertEqual((preview["downloaded"], preview["branch"], preview["model"], preview["effort"], preview["exclude"]), (True, repo["branch"], "claude-opus-5-6", "low", ["b.py"]))
+        self.assertEqual((preview["downloaded"], preview["branch"], preview["model"], preview["effort"], preview["exclude"]), (True, repo["branch"], "claude-sonnet-5-6", "low", ["b.py"]))
         self.assertEqual(preview["totals"], d.get(f"{url}/full-preview")["totals"])
         self.assertEqual((preview["totals"]["files"], preview["totals"]["bytes"], preview["limits"]["maxCalls"]), (1, len(TEN), {"minimum": 40, "maximum": 150, "default": 100}))
         # With the values of the form, one on each line, in place of those of the settings.
@@ -867,7 +868,7 @@ class AuditTest(AuditTestCase):
         self.assertEqual(sum(d.get("/overview")["findings"].values()), others + 2)
         self.assertEqual(d.get("/overview")["topRepositories"][0]["findings"], others + 2)
         for format in ["md", "html"]:
-            text = d.raw("GET", f"/api/report?format={format}", {"X-OpenCAnt-Token": d.token}).text
+            text = d.raw("GET", f"/api/report?format={format}", {"X-OpenAunt-Token": d.token}).text
             self.assertIn("Injection", text)
             self.assertIn("pentest", text)
         report = d.get(f"{url}/scans/{scan['id']}/report")
@@ -1015,7 +1016,7 @@ class AuditTest(AuditTestCase):
             audit = self.audit(d, repo)
         self.assertEqual((audit["status"], audit["surface"]), ("failed", None))
         self.assertIn("offline", audit["errors"][0])
-        with mock.patch("opencant.ui.server.run_audit", side_effect=OSError(13, "x", "C:/private")):
+        with mock.patch("openaunt.ui.server.run_audit", side_effect=OSError(13, "x", "C:/private")):
             audit = self.audit(d, repo)
         self.assertEqual((audit["status"], audit["errors"]), ("failed", ["The run failed; the terminal has the details."]))
         self.assertEqual(d.get("/findings")["total"], 2)
@@ -1135,7 +1136,7 @@ class CloudTest(ScanTestCase):
 
     def test_pages_and_a_type_for_every_rule(self):
         many = [finding(file=f"f{i:03}", severity="minor", category="security", title=f"Rule {i:03}", rule=f"NEW-{i:03}", cwe=None, snippet="x") for i in range(120)]
-        with mock.patch("opencant.scanners.run.scan_iac", return_value={"findings": many, "skipped": [], "errors": []}):
+        with mock.patch("openaunt.scanners.run.scan_iac", return_value={"findings": many, "skipped": [], "errors": []}):
             self.d.run(self.three, OFF)
         shown = self.d.get("/cloud/findings?type=other&page=2")
         self.assertEqual((shown["pages"], shown["total"], len(shown["findings"])), (2, 120, 20))
@@ -1150,7 +1151,7 @@ class CloudTest(ScanTestCase):
         self.assertEqual((rows[0]["open"] + rows[1]["open"], sum(rows[1]["byType"].values()), rows[1]["byType"]["container"], rows[2]["open"], rows[2]["byType"]), (len(self.iac), rows[1]["open"], rows[1]["open"], None, None))
         self.assertEqual(sum(rows[0]["bySeverity"].values()), rows[0]["open"])
         self.assertEqual([r["repoId"] for r in d.get("/cloud/repos?sort=open")["repositories"]], [self.three["id"], self.two["id"], self.one["id"]])
-        with mock.patch("opencant.scanners.run.scan_iac", side_effect=OSError("x")):
+        with mock.patch("openaunt.scanners.run.scan_iac", side_effect=OSError("x")):
             d.run(self.two, OFF)
         row = d.get("/cloud/repos")["repositories"][1]
         self.assertEqual((row["checked"], row["open"]), (False, None))
@@ -1173,12 +1174,12 @@ class EndpointTest(AuditTestCase):
         before = files()
         for target in targets:
             self.assertEqual(d.raw("GET", f"/api/{target}").status, 401, target)
-            response = d.raw("GET", f"/api/{target}", {"X-OpenCAnt-Token": d.token})
+            response = d.raw("GET", f"/api/{target}", {"X-OpenAunt-Token": d.token})
             self.assertEqual(response.status, 200, target)
             self.assert_safe(response)
         for method, target in [("POST", "web-targets"), ("PUT", site), ("DELETE", site), ("POST", f"{site}/verify"), ("POST", f"{site}/checks"), ("DELETE", f"web-checks/{check['id']}"), ("POST", f"repos/{repo['id']}/audits")]:
             self.assertEqual(d.api(method, f"/{target}", {}, headers={})[0], 401, target)
-            self.assertEqual(d.raw(method, f"/api/{target}", {"X-OpenCAnt-Token": d.token, "Content-Type": "text/plain"}, "{}").status, 415, target)
+            self.assertEqual(d.raw(method, f"/api/{target}", {"X-OpenAunt-Token": d.token, "Content-Type": "text/plain"}, "{}").status, 415, target)
         self.assertEqual(files(), before)
 
 

@@ -8,11 +8,11 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from opencant.gitdiff import git
-from opencant.scanners.dependencies import QUERY_URL
-from opencant.scanners.run import KINDS
-from opencant.ui import server as ui_server
-from opencant.ui.store import Store
+from openaunt.gitdiff import git
+from openaunt.scanners.dependencies import QUERY_URL
+from openaunt.scanners.run import KINDS
+from openaunt.ui import server as ui_server
+from openaunt.ui.store import Store
 from test_gitdiff import write
 from test_scanner_run import LODASH, MALWARE, PLANTED, Osv, advisory, npm_lock
 from test_ui_server import SECRET, UiTestCase, fake_model, finding, no_model, stored_run
@@ -81,14 +81,14 @@ class FullScanTest(ScanTestCase):
         self.assertNotIn("scanAiReview", d.run(repo, {"kind": "review"})["options"])
 
     def test_a_scanner_that_fails_is_an_error_of_its_kind_and_the_others_go_on(self):
-        with mock.patch("opencant.scanners.run.scan_sast", side_effect=OSError(13, "x", "C:/private")):
+        with mock.patch("openaunt.scanners.run.scan_sast", side_effect=OSError(13, "x", "C:/private")):
             d, repo, run = self.scanned()
         self.assertEqual((run["status"], run["errorsByKind"]), ("done", {"sast": ["This scanner failed; the terminal has the details."]}))
         self.assertEqual(run["errors"], ["sast: This scanner failed; the terminal has the details."])
         self.assertEqual({f["kind"] for f in run["findings"]}, set(KINDS) - {"sast"})
         report = d.get(f"/repos/{repo['id']}/scans/{run['id']}/report")
         self.assertEqual({entry["kind"] for entry in report["kinds"] if entry["status"] == "failed"}, {"sast"})
-        with mock.patch("opencant.ui.server.scan_everything", side_effect=OSError("x")):
+        with mock.patch("openaunt.ui.server.scan_everything", side_effect=OSError("x")):
             self.assertEqual(d.run(repo, FULL)["status"], "failed")
 
     def test_current_findings_are_of_the_newest_scan_with_an_answer_and_runs_on_changes_add_to_them(self):
@@ -98,7 +98,7 @@ class FullScanTest(ScanTestCase):
             return {f["kind"] for f in d.get("/findings")["findings"]}
 
         self.assertEqual(kinds(), set(KINDS))
-        with mock.patch("opencant.scanners.run.scan_sast", side_effect=OSError("x")):
+        with mock.patch("openaunt.scanners.run.scan_sast", side_effect=OSError("x")):
             d.run(repo, FULL)
         self.assertEqual(kinds(), set(KINDS))
         # A review of changes and a secrets run on them: first there are none, then one that repeats a line.
@@ -180,7 +180,7 @@ class FullScanTest(ScanTestCase):
 
     def test_the_lists_are_there_when_the_scan_is_shown_as_done_and_a_failure_to_save_them_fails_the_run(self):
         d, repo, _ = self.scanned()
-        with mock.patch.object(d.store, "save_part", side_effect=PermissionError(13, "x")), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+        with mock.patch.object(d.store, "save_part", side_effect=PermissionError(13, "x")), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
             run = d.run(repo, OFF)
         self.assertEqual((run["status"], run["errors"]), ("failed", ["The run failed; the terminal has the details."]))
         self.assertEqual(d.get("/sbom/summary")["components"], 4)
@@ -237,8 +237,8 @@ class StateTest(ScanTestCase):
         overview = d.get("/overview")
         self.assertEqual((sum(overview["findings"].values()), overview["secrets"], overview["topRepositories"][0]["findings"]), (left, 0, left))
         for format in ["md", "html"]:
-            text = d.raw("GET", f"/api/report?format={format}", {"X-OpenCAnt-Token": d.token}).text
-            self.assertIn(f"Current findings: {left}.", text)
+            text = d.raw("GET", f"/api/report?format={format}", {"X-OpenAunt-Token": d.token}).text
+            self.assertIn(f"Open findings: {left}.", text)
         report = d.get(f"{url}/scans/{run['id']}/report")
         self.assertEqual((sum(report["totals"].values()), sum(entry["open"] for entry in report["kinds"]), sum(entry["falsePositives"] for entry in report["kinds"])), (left, left, len(gone)))
         # What the run itself found does not change.
@@ -316,7 +316,7 @@ class ReportTest(ScanTestCase):
     def test_findings_are_filtered_grouped_searched_sorted_and_paged(self):
         many = [finding(file=f"f{i:03}.py", line=i, severity="minor", category="quality", title=f"Undocumented function f{i:03}", rule="OC-DOC-001") for i in range(230)]
         rules = [finding(file="z.py", severity="minor", category="security", title=f"Rule {i:02}", rule=f"R{i:02}", cwe="CWE-1", snippet="x") for i in range(60)]
-        with mock.patch("opencant.scanners.run.scan_docstrings", return_value={"findings": many, "skipped": [], "errors": []}), mock.patch("opencant.scanners.run.scan_iac", return_value={"findings": rules, "skipped": [], "errors": []}):
+        with mock.patch("openaunt.scanners.run.scan_docstrings", return_value={"findings": many, "skipped": [], "errors": []}), mock.patch("openaunt.scanners.run.scan_iac", return_value={"findings": rules, "skipped": [], "errors": []}):
             d, repo, run = self.scanned()
         url = f"/repos/{repo['id']}/scans/{run['id']}/findings"
 
@@ -542,7 +542,7 @@ class InventoryTest(ScanTestCase):
             # The algorithm is there, and the literal in the code is not.
             self.assertIn("md5", snippet)
             self.assertNotRegex(snippet, "b[\"']x[\"']")
-        with mock.patch("opencant.ui.inventory.MAX_CALL_SITES", 1):
+        with mock.patch("openaunt.ui.inventory.MAX_CALL_SITES", 1):
             detail = d.get("/cbom/assets/MD5")
             self.assertEqual((detail["callSites"], detail["shown"], len(detail["repositories"])), (2, 1, 1))
         for name in ["none", "SHA-512%2F224"]:
@@ -554,9 +554,9 @@ class InventoryTest(ScanTestCase):
         d, two = self.d, self.two
         d.store.update_repo(two["id"], {"name": 'a"/é\r\nX: 1'})
         for name, version, type in [("sbom", "1.5", "library"), ("cbom", "1.6", "cryptographic-asset")]:
-            response = d.raw("GET", f"/api/{name}/export?repo={two['id']}", {"X-OpenCAnt-Token": d.token})
+            response = d.raw("GET", f"/api/{name}/export?repo={two['id']}", {"X-OpenAunt-Token": d.token})
             self.assertEqual((response.status, response.headers["Content-Type"]), (200, "application/json; charset=utf-8"))
-            self.assertRegex(response.headers["Content-Disposition"], rf'\Aattachment; filename="opencant-{name}-a_____X__1-[0-9-]{{10}}\.cdx\.json"\Z')
+            self.assertRegex(response.headers["Content-Disposition"], rf'\Aattachment; filename="openaunt-{name}-a_____X__1-[0-9-]{{10}}\.cdx\.json"\Z')
             self.assert_safe(response)
             document = json.loads(response.text)
             self.assertEqual((document["bomFormat"], document["specVersion"], document["components"][0]["type"]), ("CycloneDX", version, type))
@@ -582,7 +582,7 @@ class InventoryTest(ScanTestCase):
         before = files()
         for target in targets:
             self.assertEqual(d.raw("GET", f"/api/{target}").status, 401, target)
-            self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenCAnt-Token": d.token}).status, 200, target)
+            self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenAunt-Token": d.token}).status, 200, target)
             self.assertEqual(d.api("POST", f"/{target}", {})[0], 405, target)
         self.assertEqual((files(), self.osv.asked.count(QUERY_URL)), (before, 2))
 

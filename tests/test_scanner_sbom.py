@@ -9,10 +9,10 @@ from unittest import mock
 from test_gitdiff import git, junction, temp_repo, write
 from test_scanner_dependencies import Index, Osv, project
 
-from opencant import __version__
-from opencant.scanners import dependencies, docstrings, sbom
-from opencant.scanners.dependencies import PackageIndex
-from opencant.scanners.sbom import build_sbom, summarise_sbom, to_cyclonedx
+from openaunt import __version__
+from openaunt.scanners import dependencies, docstrings, sbom
+from openaunt.scanners.dependencies import NOT_JUDGED, PackageIndex
+from openaunt.scanners.sbom import build_sbom, summarise_sbom, to_cyclonedx
 
 FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OFFLINE = {"path": "OSV.dev", "reason": "offline, so known vulnerabilities were not looked up"}
@@ -186,7 +186,7 @@ class VulnerabilityTest(SbomTest):
 
     def test_offline_does_not_use_the_transport(self):
         result = self.build({"requirements.txt": "a==1\n"}, transport=lambda *_: self.fail("used"))
-        self.assertEqual(result["skipped"], [OFFLINE])
+        self.assertEqual(result["skipped"], [{"path": "requirements.txt", "reason": NOT_JUDGED}, OFFLINE])
 
 
 class SourceTest(SbomTest):
@@ -290,7 +290,7 @@ class CycloneDxTest(SbomTest):
         components = self.build({"package-lock.json": lock, "x/package-lock.json": other}, offline=False, transport=Osv())["components"]
         document = to_cyclonedx(components, "app\x1b", "1.2", serial_number=SERIAL, timestamp="2026-01-01T00:00:00Z")
         self.assertEqual((document["bomFormat"], document["specVersion"], document["serialNumber"], document["version"]), ("CycloneDX", "1.5", SERIAL, 1))
-        self.assertEqual(document["metadata"], {"timestamp": "2026-01-01T00:00:00Z", "tools": {"components": [{"type": "application", "name": "OpenCAnt", "version": __version__}]}, "component": {"type": "application", "name": "app<U+001B>", "version": "1.2"}})
+        self.assertEqual(document["metadata"], {"timestamp": "2026-01-01T00:00:00Z", "tools": {"components": [{"type": "application", "name": "OpenAunt", "version": __version__}]}, "component": {"type": "application", "name": "app<U+001B>", "version": "1.2"}})
         first = {"type": "library", "bom-ref": "pkg:npm/%40s/a@1.0.0", "name": "@s/a", "version": "1.0.0", "purl": "pkg:npm/%40s/a@1.0.0", "scope": "required", "licenses": [{"expression": "MIT"}]}
         self.assertEqual(document["components"][0], first)
         self.assertEqual([c.get("licenses") for c in document["components"][1:]], [[{"license": {"name": "SEE x"}}], None, [{"license": {"name": "UNLICENSED"}}]])
@@ -308,7 +308,7 @@ class CycloneDxTest(SbomTest):
         self.assertEqual((first["resolved"]["from"], second["resolved"]["from"], first["direct"], first["licence"], first["licenceSource"]), ("a>=1", "a", True, "MIT", "classifiers"))
         [component] = to_cyclonedx([first, second], "app")["components"]
         self.assertEqual(component["licenses"], [{"expression": "MIT"}])
-        self.assertEqual(component["properties"], [{"name": f"opencant:resolved:{key}", "value": first["resolved"][key]} for key in ("from", "how", "on")])
+        self.assertEqual(component["properties"], [{"name": f"openaunt:resolved:{key}", "value": first["resolved"][key]} for key in ("from", "how", "on", "target")])
         # A lock file that has the same version is where it is from.
         locked = {key: value for key, value in second.items() if key != "resolved"}
         self.assertNotIn("properties", to_cyclonedx([first, locked], "app")["components"][0])
@@ -339,7 +339,7 @@ class HostileInputTest(SbomTest):
             junction(os.path.join(root, "linked"), os.path.join(root, "untracked"))
         result = build_sbom(root)
         self.assertEqual([c["name"] for c in result["components"]], ["a"])
-        self.assertEqual([s["path"] for s in result["skipped"]], ["link/requirements.txt", *(["linked/requirements.txt"] if os.name == "nt" else []), "OSV.dev"])
+        self.assertEqual([s["path"] for s in result["skipped"]], ["link/requirements.txt", *(["linked/requirements.txt"] if os.name == "nt" else []), "in/requirements.txt", "OSV.dev"])
 
     def test_malformed_files_are_skipped(self):
         files = {"a/package-lock.json": "{", "b/package-lock.json": "[]", "c/poetry.lock": "[[package]", "d/Pipfile.lock": "[" * 100_000, "e/uv.lock": "a" + ".a" * 100_000 + " = 1"}
@@ -410,7 +410,7 @@ class HostileInputTest(SbomTest):
             result = self.build(files)
         self.assertEqual([c["name"] for c in result["components"]], ["a", "b", "c"])
         reason = "1 more packages are not listed, because the limit is 3"
-        self.assertEqual(result["skipped"], [{"path": "b/requirements.txt", "reason": reason}, {"path": "c/requirements.txt", "reason": reason}, OFFLINE])
+        self.assertEqual(result["skipped"], [{"path": "b/requirements.txt", "reason": reason}, {"path": "c/requirements.txt", "reason": reason}, *({"path": f"{folder}/requirements.txt", "reason": NOT_JUDGED} for folder in "ab"), OFFLINE])
 
     def test_vendored_lock_files_are_skipped(self):
         # That a lock file is generated or on one line is no reason to skip it.
@@ -431,7 +431,7 @@ class HostileInputTest(SbomTest):
 
 
 def check_syntax(test, name):
-    with open(os.path.join(FOLDER, "opencant", "scanners", f"{name}.py"), encoding="utf-8") as f:
+    with open(os.path.join(FOLDER, "openaunt", "scanners", f"{name}.py"), encoding="utf-8") as f:
         tree = ast.parse(f.read(), feature_version=(3, 11))
     # ast.parse accepts the f-strings of 3.12 whatever the version.
     for node in ast.walk(tree):

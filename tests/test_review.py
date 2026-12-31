@@ -19,8 +19,8 @@ from unittest import mock
 import anthropic
 import httpx2
 
-from opencant.gitdiff import collect_changes, git
-from opencant.review import FINDINGS, PLAN, SYSTEM, VERDICTS, _collation_key, anthropic_stage, describe, is_auth_error, review, review_changes, scan_repository, should_fail, to_json
+from openaunt.gitdiff import collect_changes, git
+from openaunt.review import FINDINGS, PLAN, SYSTEM, VERDICTS, _collation_key, anthropic_stage, describe, is_auth_error, review, review_changes, scan_repository, should_fail, to_json
 from test_gitdiff import commit_all, junction, section, temp_dir, temp_repo, write
 from test_tools import RULES
 
@@ -285,7 +285,7 @@ class FullReviewTest(unittest.TestCase):
             self.assertRegex(paragraph, r"\A\n\nThis is a review of whole files as they stand, not of a change\. [^\n]+\Z")
             self.assertEqual([p.replace(paragraph, "") for p in full], prompts)
             self.assertTrue(all(paragraph in p for p in full))
-        self.assertEqual(hashlib.sha256(SYSTEM.encode()).hexdigest(), "feb7116caa4eb02f2f1fcf21f735741bc74608cd7676bc40e98abf8a3c90ccfe")
+        self.assertEqual(hashlib.sha256(SYSTEM.encode()).hexdigest(), "c7db856a7ea9ab928e40386962a1e96fc63f496112d9b54d1c36cf848d1ae574")
 
     def test_over_200_kb_it_skips_the_plan_and_says_so(self):
         prompts, progress = self.prompts_of(totals={"bytes": 200 * 1024 + 1})
@@ -343,7 +343,7 @@ class ScanRepositoryTest(unittest.TestCase):
     def test_follows_the_skip_rules_and_redacts(self):
         root = temp_repo(self, {"readme.md": "x\n"})
         line = f'key = "{SECRET}"'
-        commit_all(root, {"a.js": f"x\r\n{line}\r\n", "ok.js": f"{line} // opencant:allow-secret\n", "x.bin": f"\0{line}", "big.txt": f"{line}\n{'x' * 1024 * 1024}", "package-lock.json": line, "ex/b.js": line, "é b.js": line})
+        commit_all(root, {"a.js": f"x\r\n{line}\r\n", "ok.js": f"{line} // openaunt:allow-secret\n", "x.bin": f"\0{line}", "big.txt": f"{line}\n{'x' * 1024 * 1024}", "package-lock.json": line, "ex/b.js": line, "é b.js": line})
         result = scan_repository(root, ["ex/**"])
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.js", 2), ("é b.js", 1)])
         self.assertIn(REDACTED, result["findings"][0]["body"])
@@ -363,7 +363,7 @@ class SecretsTest(unittest.TestCase):
         [found] = result["findings"]
         body = found.pop("body")
         self.assertEqual(found, {"file": "2.js", "line": 3, "severity": "critical", "category": "security", "title": "GitHub token", "fingerprint": "github-token:ba94fef9"})
-        for part in [REDACTED, "Remove it from the code", "If it was ever committed or pushed, revoke and rotate it", "opencant:allow-secret", "--exclude"]:
+        for part in [REDACTED, "Remove it from the code", "If it was ever committed or pushed, revoke and rotate it", "openaunt:allow-secret", "--exclude"]:
             self.assertIn(part, body)
         self.assertNotIn(SECRET, body)
         self.assertEqual(calls["verify"], 0)
@@ -375,7 +375,7 @@ class SecretsTest(unittest.TestCase):
         self.assertEqual([f["line"] for f in review(collect_changes(root)["files"], fake_stage()[0])["findings"]], [4])
 
     def test_ignores_secrets_on_removed_context_and_allow_marked_lines(self):
-        body = f"@@ -1,2 +1,2 @@\n {SECRET}\n-{SECRET}\n+{SECRET} // opencant:allow-secret\n"
+        body = f"@@ -1,2 +1,2 @@\n {SECRET}\n-{SECRET}\n+{SECRET} // openaunt:allow-secret\n"
         self.assertEqual(review([with_secret("1.js", body)], fake_stage()[0])["findings"], [])
 
     def test_keeps_one_security_finding_per_secret_and_redacts_what_the_model_quotes(self):
@@ -503,7 +503,7 @@ class AnthropicStageTest(unittest.TestCase):
         # In a new process: the SDK reads ANTHROPIC_LOG when it is imported.
         code = """
 import logging, sys, anthropic, httpx2
-from opencant.review import PLAN, anthropic_stage
+from openaunt.review import PLAN, anthropic_stage
 
 def handler(request):
     content = [{"type": "text", "text": '{"hypotheses": []}'}]
@@ -523,7 +523,7 @@ anthropic_stage(model="m", effort="low", root=sys.argv[1], client=client)(sys.ar
             self.assertNotRegex(result.stdout + result.stderr, f"PASSWORD-MARKER|DIFF-MARKER|{SECRET}")
 
     def test_the_sdk_log_is_not_printed_when_nothing_else_handles_it(self):
-        code = "import logging, opencant.review; logging.getLogger('anthropic.x').warning('LEAK')"
+        code = "import logging, openaunt.review; logging.getLogger('anthropic.x').warning('LEAK')"
         result = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(PROJECT), "ANTHROPIC_LOG": ""}, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 

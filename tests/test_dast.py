@@ -16,8 +16,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from opencant import dast
-from opencant.dast import CHECKS, Response, check_site, summarise_site
+from openaunt import dast
+from openaunt.dast import CHECKS, Response, check_site, summarise_site
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SECRET = "PLANTED-b7c1"

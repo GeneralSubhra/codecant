@@ -1,7 +1,7 @@
 import unittest
 
-from opencant.scanners.crypto import scan_crypto
-from opencant.ui.inventory import Stock, advisory_rows, algorithm_rows, cbom_summary, component_detail, component_rows, iac_repository_row, iac_summary, is_quantum_vulnerable, package_search
+from openaunt.scanners.crypto import scan_crypto
+from openaunt.ui.inventory import Stock, advisory_rows, algorithm_rows, cbom_summary, component_detail, component_rows, iac_repository_row, iac_summary, is_quantum_vulnerable, package_search
 from test_gitdiff import temp_repo
 
 DATE = "2026-12-31T00:00:00.000Z"

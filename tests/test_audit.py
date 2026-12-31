@@ -16,9 +16,9 @@ import anthropic
 import httpx2
 from anthropic.lib.credentials import AccessToken
 
-from opencant import audit
-from opencant.audit import AUDIT_SYSTEM, CANDIDATES, MAP_PROMPT, SURFACE, TRACE_PROMPT, VERDICT, VERIFY_PROMPT, _groups, audit_stage, run_audit
-from opencant.review import FINDINGS, _generate_prompt, anthropic_stage, describe
+from openaunt import audit
+from openaunt.audit import AUDIT_SYSTEM, CANDIDATES, MAP_PROMPT, SURFACE, TRACE_PROMPT, VERDICT, VERIFY_PROMPT, _groups, audit_stage, run_audit
+from openaunt.review import FINDINGS, _generate_prompt, anthropic_stage, describe
 from test_gitdiff import temp_dir, temp_repo, write
 from test_review import REDACTED, SECRET, auth_errors, reply, text
 
@@ -527,7 +527,7 @@ class CoverageTest(unittest.TestCase):
         # Entry points outside the focus, and files over the limits of a full review.
         two = fake_stage(surface(entry(), entry("b.py")))[0]
         self.assertEqual(run_audit(self.repo("a.py", "b.py"), two, {"focus": ["a.py"]})["status"], "partial")
-        with mock.patch.dict("opencant.gitdiff.FULL_LIMITS", files=1):
+        with mock.patch.dict("openaunt.gitdiff.FULL_LIMITS", files=1):
             self.assertEqual(run_audit(self.repo("a.py", "b.py"), fake_stage(surface(entry()))[0])["status"], "partial")
 
     def test_the_cap_on_requests_is_the_only_limit_on_conversations(self):
@@ -826,7 +826,7 @@ import json, logging, sys
 from unittest import mock
 sys.path.insert(0, sys.argv[2])
 import anthropic, httpx2
-from opencant.audit import run_audit
+from openaunt.audit import run_audit
 from test_audit import AuditStageTest
 
 for name in ["anthropic._base_client", "httpx2", "httpcore2.http11"]:

@@ -16,13 +16,13 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qsl, urlsplit
 
-from opencant import gitdiff
-from opencant.gitdiff import git
-from opencant.review import describe
-from opencant.ui import github as ui_github
-from opencant.ui import server as ui_server
-from opencant.ui.github import Github, _fetch, _run, is_full_name
-from opencant.ui.server import start_server
+from openaunt import gitdiff
+from openaunt.gitdiff import git
+from openaunt.review import describe
+from openaunt.ui import github as ui_github
+from openaunt.ui import server as ui_server
+from openaunt.ui.github import Github, _fetch, _run, is_full_name
+from openaunt.ui.server import start_server
 from test_gitdiff import write
 from test_ui_repos import link
 from test_ui_server import Dashboard, UiTestCase, no_model
@@ -36,7 +36,7 @@ CLIENT_ID = "Ov23liZBOJTijeETx9ux"
 WEB = "https://github.com"
 API = "https://api.github.com"
 POLL = f"{WEB}/login/oauth/access_token"
-VARIABLES = ["OPENCANT_GITHUB_CLIENT_ID", "OPENCANT_GITHUB_CLIENT_SECRET", "OPENCANT_GITHUB_WEB_URL", "OPENCANT_GITHUB_API_URL", "GH_TOKEN", "GITHUB_TOKEN"]
+VARIABLES = ["OPENAUNT_GITHUB_CLIENT_ID", "OPENAUNT_GITHUB_CLIENT_SECRET", "OPENAUNT_GITHUB_WEB_URL", "OPENAUNT_GITHUB_API_URL", "GH_TOKEN", "GITHUB_TOKEN"]
 # Joined at runtime so that no secret-shaped string sits in this file.
 PLANTED = "gh" + "p_" + "a1" * 18
 BASIC = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
@@ -351,7 +351,7 @@ class DeviceTest(GithubTestCase):
         ended = d.github("GET", "")[1]
         self.assertEqual((ended["status"], ended["failure"], raised), ("signedOut", "The sign-in could not be completed.", []))
         self.assertIsNone(d.server.dashboard.github._connection.timer)
-        self.assertEqual(self.printed.getvalue(), "opencant: the GitHub sign-in stopped: RuntimeError\n")
+        self.assertEqual(self.printed.getvalue(), "openaunt: the GitHub sign-in stopped: RuntimeError\n")
         self.assert_no_secrets(d)
 
     def test_a_start_that_is_overtaken_by_a_sign_out_does_not_come_back(self):
@@ -386,7 +386,7 @@ class DeviceTest(GithubTestCase):
         self.assert_no_secrets(d)
 
     def test_an_empty_client_id_turns_only_the_device_flow_off(self):
-        d = self.start(env={"OPENCANT_GITHUB_CLIENT_ID": ""})
+        d = self.start(env={"OPENAUNT_GITHUB_CLIENT_ID": ""})
         self.assertFalse(d.github("GET", "")[1]["clientIdConfigured"])
         self.assert_code(d.github("POST", "/device", {"access": "public"}), 409, "github_no_client_id")
 
@@ -399,7 +399,7 @@ class TransportTest(GithubTestCase):
         other = self.listen(lambda handler: (elsewhere.append(handler.path), reply(handler, 200, b'{"login":"evil"}')))
         code = 302
         github = self.listen(lambda handler: (asked.append(handler.headers["Authorization"]), reply(handler, code, Location=f"{other}/user")))
-        os.environ.update(OPENCANT_GITHUB_WEB_URL=github, OPENCANT_GITHUB_API_URL=github, GH_TOKEN=TOKEN)
+        os.environ.update(OPENAUNT_GITHUB_WEB_URL=github, OPENAUNT_GITHUB_API_URL=github, GH_TOKEN=TOKEN)
         d = self.dashboard()
         for code in [301, 302, 303, 307, 308]:
             for name, body in [("env", {}), ("device", {"access": "public"})]:
@@ -430,11 +430,11 @@ class TransportTest(GithubTestCase):
         os.environ.update(http_proxy=proxy, HTTP_PROXY=proxy, no_proxy="", NO_PROXY="")
         seen = []
         address = self.listen(lambda handler: (seen.append((handler.command, handler.headers["User-Agent"], handler.headers["Content-Type"])), reply(handler, 422, b"{}", X_Test="1")))
-        status, headers, body = _fetch("POST", address, {"User-Agent": "opencant", "Content-Type": "a/b"}, b"x=1")
-        self.assertEqual((status, headers["x-test"], body, seen, proxied), (422, "1", b"{}", [("POST", "opencant", "a/b")], []))
+        status, headers, body = _fetch("POST", address, {"User-Agent": "openaunt", "Content-Type": "a/b"}, b"x=1")
+        self.assertEqual((status, headers["x-test"], body, seen, proxied), (422, "1", b"{}", [("POST", "openaunt", "a/b")], []))
 
     def test_other_hosts_and_another_client_id_come_from_the_environment_and_only_https_hosts(self):
-        env = {"OPENCANT_GITHUB_CLIENT_ID": "other", "OPENCANT_GITHUB_WEB_URL": "https://ghe.example/", "OPENCANT_GITHUB_API_URL": "https://ghe.example/api/v3/"}
+        env = {"OPENAUNT_GITHUB_CLIENT_ID": "other", "OPENAUNT_GITHUB_WEB_URL": "https://ghe.example/", "OPENAUNT_GITHUB_API_URL": "https://ghe.example/api/v3/"}
         d = self.start({
             "https://ghe.example/login/device/code": device(verification_uri="https://GHE.example:443/login/device"),
             "https://ghe.example/login/oauth/access_token": granted(),
@@ -445,14 +445,14 @@ class TransportTest(GithubTestCase):
         FakeTimer.tick()
         self.assertEqual(d.status(), "signedIn")
         self.assertEqual(d.github("GET", "")[1]["webUrl"], "https://ghe.example")
-        for name in ["OPENCANT_GITHUB_WEB_URL", "OPENCANT_GITHUB_API_URL"]:
+        for name in ["OPENAUNT_GITHUB_WEB_URL", "OPENAUNT_GITHUB_API_URL"]:
             for bad in ["http://ghe.example", "http://127.0.0.1.evil.example", "http://localhost@evil.example", "ftp://localhost", "https://u:p@ghe.example", "ghe.example", "https://ghe.example?x", "https://ghe.example/#x", "https://a b"]:
                 with mock.patch.dict(os.environ, {**env, name: bad}), self.assertRaisesRegex(ValueError, f"{name} must be"):
                     start_server(0, no_model)
 
     def test_both_addresses_of_github_are_set_or_neither(self):
-        for name in ["OPENCANT_GITHUB_WEB_URL", "OPENCANT_GITHUB_API_URL"]:
-            with mock.patch.dict(os.environ, {name: "https://ghe.example"}), self.assertRaisesRegex(ValueError, "set both OPENCANT_GITHUB_WEB_URL and OPENCANT_GITHUB_API_URL, or neither"):
+        for name in ["OPENAUNT_GITHUB_WEB_URL", "OPENAUNT_GITHUB_API_URL"]:
+            with mock.patch.dict(os.environ, {name: "https://ghe.example"}), self.assertRaisesRegex(ValueError, "set both OPENAUNT_GITHUB_WEB_URL and OPENAUNT_GITHUB_API_URL, or neither"):
                 start_server(0, no_model)
 
     def test_a_program_that_takes_too_long_is_stopped_and_its_output_is_limited(self):
@@ -670,8 +670,8 @@ class TokenTest(GithubTestCase):
     def test_the_github_endpoints_need_the_local_token_the_right_host_and_json(self):
         d = self.start(env={"GH_TOKEN": TOKEN})
         for method, target in [("GET", ""), ("GET", "/repos"), ("POST", "/redirect"), ("POST", "/device"), ("POST", "/gh"), ("POST", "/env"), ("POST", "/repos/open"), ("DELETE", "")]:
-            token = {"X-OpenCAnt-Token": d.token}
-            self.assertEqual(d.github(method, target, headers={"X-OpenCAnt-Token": "x"})[0], 401)
+            token = {"X-OpenAunt-Token": d.token}
+            self.assertEqual(d.github(method, target, headers={"X-OpenAunt-Token": "x"})[0], 401)
             self.assertEqual(d.github(method, target, headers={**token, "Host": "evil.example"})[0], 403)
             self.assertEqual(d.github(method, target, headers={**token, "Origin": "http://evil.example"})[0], 403)
             if method != "GET":
@@ -734,7 +734,7 @@ class RepositoryListTest(GithubTestCase):
 
 
 class RedirectTest(GithubTestCase):
-    SECRET = {"OPENCANT_GITHUB_CLIENT_SECRET": CLIENT_SECRET}
+    SECRET = {"OPENAUNT_GITHUB_CLIENT_SECRET": CLIENT_SECRET}
 
     def test_the_redirect_login_goes_to_github_and_back_and_shows_no_secret(self):
         d = self.start({POLL: granted(refresh_token=REFRESH), f"{API}/user": user("repo")}, self.SECRET)
@@ -846,7 +846,7 @@ class RedirectTest(GithubTestCase):
     def test_the_redirect_login_needs_a_client_secret_the_local_token_and_a_known_access(self):
         self.assert_code(self.start().github("POST", "/redirect", {"access": "public"}), 409, "github_no_client_secret")
         d = self.start(env=self.SECRET)
-        self.assertEqual(d.github("POST", "/redirect", {"access": "public"}, headers={"X-OpenCAnt-Token": "x"})[0], 401)
+        self.assertEqual(d.github("POST", "/redirect", {"access": "public"}, headers={"X-OpenAunt-Token": "x"})[0], 401)
         for body in [{}, {"access": "all"}, {"access": "public", "state": "x"}]:
             self.assertEqual(d.github("POST", "/redirect", body)[0], 400)
 
@@ -969,7 +969,7 @@ class CopyTest(GithubTestCase):
         self.assertRegex(repo["id"], r"\A[0-9a-f]{16}\Z")
         self.assertEqual({key: value for key, value in repo.items() if key not in ("id", "addedAt")}, {
             "source": "github", "path": d.copy(repo), "name": "octo/app", "fullName": "octo/app", "private": False, "fork": False, "archived": False, "defaultBranch": "main", "branch": "main",
-            "htmlUrl": f"{WEB}/octo/r1", "language": "Go", "sizeKb": 1, "updatedAt": "2026-12-01T00:00:00Z", "lastScanAt": None, "missing": False, "downloaded": False,
+            "htmlUrl": f"{WEB}/octo/r1", "language": "Go", "sizeKb": 1, "updatedAt": "2026-12-01T00:00:00Z", "lastScanAt": None, "missing": False, "downloaded": False, "trackedBranch": "main",
         })
         before = len(d.requests)
         self.assertEqual(d.github("POST", "/repos/open", {"fullName": "OCTO/app"}), (200, given))
@@ -1050,11 +1050,11 @@ class CopyTest(GithubTestCase):
 
         # What is in the copy is discarded.
         write(root, {"b.js": "changed\n", "stray.js": PLANTED, "x.log": "x", ".git/index.lock": ""})
-        head = origin.commit({"old.js": "clean\n", ".opencant/rules.md": "flag eval\n"})
+        head = origin.commit({"old.js": "clean\n", ".openaunt/rules.md": "flag eval\n"})
         second = d.run(repo, {"kind": "secrets"})
         self.assertEqual((second["status"], second["findings"], second["progress"][0]), ("done", [], "Updating octo/app…"))
         self.assertEqual((git(root, "rev-parse", "HEAD").strip(), git(root, "branch", "--show-current")), (head, ""))
-        self.assertEqual(sorted(os.listdir(root)), [".git", ".gitignore", ".opencant", "b.js", "old.js"])
+        self.assertEqual(sorted(os.listdir(root)), [".git", ".gitignore", ".openaunt", "b.js", "old.js"])
         self.assertEqual(Path(root, "b.js").read_text().strip(), "one")
         guidance = d.get(f"{url}/guidance")
         self.assertEqual((guidance["rules"]["exists"], guidance["rules"]["text"].strip(), guidance["learnings"]["exists"], "note" in guidance), (True, "flag eval", False, False))
@@ -1087,7 +1087,7 @@ class CopyTest(GithubTestCase):
         origin = Origin(self)
         origin.commit({"a.js": "x\n"})
         d = self.repositories(bare=origin.bare)
-        secrets = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GITHUB_TOKEN", "GH_TOKEN", "OPENCANT_GITHUB_CLIENT_SECRET"]
+        secrets = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GITHUB_TOKEN", "GH_TOKEN", "OPENAUNT_GITHUB_CLIENT_SECRET"]
         os.environ.update(dict.fromkeys(secrets, "secret"))
         repo = d.open()
         for expected in [["init", "fetch", "checkout", "clean"], ["fetch", "checkout", "clean"]]:
@@ -1221,7 +1221,7 @@ class CopyTest(GithubTestCase):
         helper = f"!echo hit >> '{marker.replace(os.sep, '/')}'; echo username=u; echo password=p; :"
         for key, value in [("credential.helper", helper), (f"credential.{web}.helper", helper), ("core.askPass", "evil-askpass"), ("url.ssh://git@host.invalid/.insteadOf", f"{web}/")]:
             git(directory, "config", "--file", config, key, value)
-        os.environ.update(GH_TOKEN=TOKEN, OPENCANT_GITHUB_WEB_URL=web, OPENCANT_GITHUB_API_URL=f"{web}/api", GIT_CONFIG_GLOBAL=config)
+        os.environ.update(GH_TOKEN=TOKEN, OPENAUNT_GITHUB_WEB_URL=web, OPENAUNT_GITHUB_API_URL=f"{web}/api", GIT_CONFIG_GLOBAL=config)
         d = self.dashboard()
         repo = d.api("POST", "/github/repos/open", {"fullName": "octo/app"})[1]["repo"]
         for method, target, sent in [("POST", "/github/env", f"Basic {BASIC}"), ("DELETE", "/github", None)]:
@@ -1330,11 +1330,11 @@ class CopyTest(GithubTestCase):
 class ReviewTest(GithubTestCase):
     def test_a_pull_request_is_reviewed_against_its_base_branch_with_the_rules_from_there(self):
         origin = Origin(self)
-        origin.commit({"a.js": "one\n", ".opencant/rules.md": "rules of main\n"})
+        origin.commit({"a.js": "one\n", ".openaunt/rules.md": "rules of main\n"})
         fork = origin.commit({}, "refs/heads/release")
-        head = origin.commit({"a.js": "two\n", "gen/x.js": "x\n", ".opencant/rules.md": "rules of the pull request\n"}, "refs/pull/5/head")
+        head = origin.commit({"a.js": "two\n", "gen/x.js": "x\n", ".openaunt/rules.md": "rules of the pull request\n"}, "refs/pull/5/head")
         git(origin.work, "checkout", "--detach", fork)
-        origin.commit({".opencant/rules.md": "rules of release\n"}, "refs/heads/release")
+        origin.commit({".openaunt/rules.md": "rules of release\n"}, "refs/heads/release")
         git(origin.work, "checkout", "--detach", f"{fork}~")
         main = origin.commit({"main.js": "x\n"})
 
@@ -1348,13 +1348,13 @@ class ReviewTest(GithubTestCase):
         repo = d.open()
         done = d.run(repo, {"kind": "review", "target": "pull", "number": 5, "exclude": ["gen/**"], "securityOnly": True, "effort": "low"})
         self.assertEqual((done["status"], done["errors"]), ("done", []))
-        self.assertEqual(done["options"], {"target": "pull", "number": 5, "exclude": ["gen/**"], "securityOnly": True, "model": "claude-opus-5-6", "effort": "low", "base": "release"})
+        self.assertEqual(done["options"], {"target": "pull", "number": 5, "exclude": ["gen/**"], "securityOnly": True, "model": "claude-sonnet-5-6", "effort": "low", "base": "release"})
         self.assertEqual(done["skipped"], [{"path": "gen/x.js", "reason": "excluded"}])
         [given] = seen
         self.assertEqual((given["head"], given["tracked_only"], given["guidance"]), (head, True, {"rules": "rules of release\n"}))
         self.assertRegex(given["prompt"], r"(?m)^\+two$")
         copy = d.copy(repo)
-        self.assertIn(f"{head} refs/opencant/pull-5", git(copy, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+        self.assertIn(f"{head} refs/openaunt/pull-5", git(copy, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
         self.assertEqual(git(copy, "rev-parse", "HEAD").strip(), main)
         self.assertTrue(os.path.exists(os.path.join(copy, "main.js")))
 
@@ -1433,7 +1433,7 @@ class ReviewTest(GithubTestCase):
 
     def test_a_full_scan_updates_the_copy_and_sends_every_file_of_the_default_branch(self):
         origin = Origin(self)
-        origin.commit({"old.js": "one\n", ".opencant/rules.md": "flag eval\n", "gen/x.js": "x\n"})
+        origin.commit({"old.js": "one\n", ".openaunt/rules.md": "flag eval\n", "gen/x.js": "x\n"})
         origin.commit({"b.js": "two\n"})
         seen = []
         d = self.repositories(bare=origin.bare, make_stage=recording_model(seen))
@@ -1446,10 +1446,10 @@ class ReviewTest(GithubTestCase):
         head = origin.commit({"c.js": "three\n"})
         done = d.run(repo, {"kind": "review", "target": "full"})
         self.assertEqual((done["status"], done["errors"], done["commit"], done["branch"]), ("done", [], head, "main"))
-        self.assertEqual(done["options"], {"target": "full", "exclude": ["gen/**"], "securityOnly": False, "model": "claude-opus-5-6", "effort": "low", "scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False})
+        self.assertEqual(done["options"], {"target": "full", "exclude": ["gen/**"], "securityOnly": False, "model": "claude-sonnet-5-6", "effort": "low", "scanAiReview": True, "scanOsvLookup": True, "scanResolveUnpinned": False})
         self.assertEqual(done["totals"], {"files": 4, "bytes": 24, "lines": 4, "skipped": {"excluded": 1}})
-        self.assertEqual(done["progress"][:2], ["Downloading octo/app…", "Full review: 4 file(s), 0.0 KB, to send to the Claude API; 1 file(s) skipped"])
-        self.assertEqual(sorted(diffed(seen[0]["prompt"])), [".opencant/rules.md", "b.js", "c.js", "old.js"])
+        self.assertEqual(done["progress"][:2], ["Downloading octo/app…", "Full review: 4 file(s), 0.0 KB, to send to Claude (Anthropic) at api.anthropic.com, model claude-sonnet-5-6; 1 file(s) skipped"])
+        self.assertEqual(sorted(diffed(seen[0]["prompt"])), [".openaunt/rules.md", "b.js", "c.js", "old.js"])
         self.assertEqual((seen[0]["head"], seen[0]["tracked_only"], seen[0]["guidance"]), (head, True, {"rules": "flag eval\n"}))
 
         before = len(d.commands)

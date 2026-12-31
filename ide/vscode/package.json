@@ -1,9 +1,9 @@
 {
-  "name": "opencant",
-  "displayName": "OpenCAnt",
-  "description": "Runs the installed OpenCAnt command-line tool on your workspace and shows its findings as problems",
+  "name": "openaunt",
+  "displayName": "OpenAunt",
+  "description": "Your coding aunt reviews your code and judges everything.",
   "version": "0.1.0",
-  "publisher": "opencant",
+  "publisher": "openaunt",
   "license": "MIT",
   "type": "commonjs",
   "main": "./extension.js",
@@ -17,73 +17,73 @@
     "workspace"
   ],
   "activationEvents": [
-    "onCommand:opencant.scanSecrets",
-    "onCommand:opencant.runScanners",
-    "onCommand:opencant.reviewChanges",
-    "onCommand:opencant.clearProblems",
-    "onCommand:opencant.openDashboard"
+    "onCommand:openaunt.scanSecrets",
+    "onCommand:openaunt.runScanners",
+    "onCommand:openaunt.reviewChanges",
+    "onCommand:openaunt.clearProblems",
+    "onCommand:openaunt.openDashboard"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "OpenCAnt runs git in the folder, and the git configuration of a repository can make git run programs. The extension does nothing until you trust the workspace."
+      "description": "OpenAunt runs git in the folder, and the git configuration of a repository can make git run programs. The extension does nothing until you trust the workspace."
     },
     "virtualWorkspaces": {
       "supported": false,
-      "description": "OpenCAnt is a command-line tool and needs the files on disk."
+      "description": "OpenAunt is a command-line tool and needs the files on disk."
     }
   },
   "contributes": {
     "commands": [
       {
-        "command": "opencant.scanSecrets",
-        "category": "OpenCAnt",
+        "command": "openaunt.scanSecrets",
+        "category": "OpenAunt",
         "title": "Scan workspace for secrets"
       },
       {
-        "command": "opencant.runScanners",
-        "category": "OpenCAnt",
+        "command": "openaunt.runScanners",
+        "category": "OpenAunt",
         "title": "Scan workspace with the built-in scanners"
       },
       {
-        "command": "opencant.reviewChanges",
-        "category": "OpenCAnt",
+        "command": "openaunt.reviewChanges",
+        "category": "OpenAunt",
         "title": "Review my uncommitted changes"
       },
       {
-        "command": "opencant.clearProblems",
-        "category": "OpenCAnt",
+        "command": "openaunt.clearProblems",
+        "category": "OpenAunt",
         "title": "Clear problems"
       },
       {
-        "command": "opencant.openDashboard",
-        "category": "OpenCAnt",
+        "command": "openaunt.openDashboard",
+        "category": "OpenAunt",
         "title": "Open the local dashboard"
       }
     ],
     "configuration": {
-      "title": "OpenCAnt",
+      "title": "OpenAunt",
       "properties": {
-        "opencant.toolPath": {
+        "openaunt.toolPath": {
           "type": "string",
-          "default": "opencant",
+          "default": "openaunt",
           "scope": "machine",
-          "description": "The opencant command: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
+          "description": "The openaunt command: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
         },
-        "opencant.pythonPath": {
+        "openaunt.pythonPath": {
           "type": "string",
           "default": "python",
           "scope": "machine",
-          "description": "The Python that OpenCAnt is installed in, for the built-in scanners: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
+          "description": "The Python that OpenAunt is installed in, for the built-in scanners: a name to find on PATH, or an absolute path. Only user settings can set it, so that a repository cannot choose the program to run."
         },
-        "opencant.timeoutSeconds": {
+        "openaunt.timeoutSeconds": {
           "type": "integer",
           "default": 1800,
           "minimum": 1,
           "maximum": 86400,
           "description": "End a run of the tool that takes longer than this many seconds."
         },
-        "opencant.defaultScanners": {
+        "openaunt.defaultScanners": {
           "type": "array",
           "items": {
             "type": "string"

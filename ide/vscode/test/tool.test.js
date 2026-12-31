@@ -8,7 +8,7 @@ const tool = require('../tool');
 const windows = process.platform === 'win32';
 
 function tempDir(t) {
-  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'opencant-')));
+  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'openaunt-')));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 }));
   return directory;
 }
@@ -18,8 +18,8 @@ const runNode = (code, args = [], more = {}) => tool.runTool(process.execPath, [
 test('builds the arguments of each command', () => {
   assert.deepEqual(tool.secretsArgs('/s/r.sarif'), ['--secrets-only', '--full', '--json', '--sarif', '/s/r.sarif']);
   assert.deepEqual(tool.reviewArgs('/s/r.sarif'), ['--json', '--sarif', '/s/r.sarif']);
-  assert.deepEqual(tool.scannerListArgs(), ['-I', '-m', 'opencant.scanners', '--help']);
-  assert.deepEqual(tool.scannerArgs(['sast', 'iac'], '/w/a b;c'), ['-I', '-m', 'opencant.scanners', '--json', '--offline', '--only', 'sast,iac', '/w/a b;c']);
+  assert.deepEqual(tool.scannerListArgs(), ['-I', '-m', 'openaunt.scanners', '--help']);
+  assert.deepEqual(tool.scannerArgs(['sast', 'iac'], '/w/a b;c'), ['-I', '-m', 'openaunt.scanners', '--json', '--offline', '--only', 'sast,iac', '/w/a b;c']);
 });
 
 test('reads the list of scanners from the help of the tool', () => {
@@ -60,11 +60,11 @@ function makeProgram(root, ...parts) {
 test('finds a program on PATH, but not in an open folder or by a relative path', (t) => {
   const root = tempDir(t);
   const [a, b] = ['a', 'b'].map((name) => path.join(root, name));
-  makeProgram(a, 'opencant');
-  makeProgram(a, 'bin', 'opencant');
-  makeProgram(b, 'venv', 'opencant');
-  const good = makeProgram(root, 'good', 'opencant');
-  const search = (folders, ...entries) => tool.findProgram('opencant', folders, entries.join(path.delimiter));
+  makeProgram(a, 'openaunt');
+  makeProgram(a, 'bin', 'openaunt');
+  makeProgram(b, 'venv', 'openaunt');
+  const good = makeProgram(root, 'good', 'openaunt');
+  const search = (folders, ...entries) => tool.findProgram('openaunt', folders, entries.join(path.delimiter));
   assert.equal(search([a, b], '', '.', 'bin', a, path.join(a, 'bin'), path.join(b, 'venv'), path.join(root, 'none'), path.dirname(good)), good);
   assert.equal(search([a], path.dirname(good), path.join(a, 'bin')), good);
   // Either folder, whichever is scanned.
@@ -79,29 +79,29 @@ test('finds a program on PATH, but not in an open folder or by a relative path',
     process.chdir(before);
   }
   // A folder whose name only starts like that of an open one is another folder.
-  const sibling = makeProgram(root, 'a-tools', 'opencant');
+  const sibling = makeProgram(root, 'a-tools', 'openaunt');
   assert.equal(search([a], path.dirname(sibling)), sibling);
-  for (const name of ['./opencant', '..\\opencant', 'bin/opencant']) assert.throws(() => tool.findProgram(name, [], a), { kind: 'name' });
+  for (const name of ['./openaunt', '..\\openaunt', 'bin/openaunt']) assert.throws(() => tool.findProgram(name, [], a), { kind: 'name' });
 });
 
 test('takes an absolute path as it is, unless it is in an open folder', (t) => {
   const root = tempDir(t);
   const open = path.join(root, 'Repo');
-  const good = makeProgram(root, 'good', 'opencant');
-  const bad = makeProgram(open, 'opencant');
+  const good = makeProgram(root, 'good', 'openaunt');
+  const bad = makeProgram(open, 'openaunt');
   assert.equal(tool.findProgram(good, [open], ''), good);
   assert.throws(() => tool.findProgram(bad, [open], ''), { kind: 'untrusted' });
-  assert.throws(() => tool.findProgram(path.join(root, 'none', 'opencant.exe'), [open], ''), { kind: 'missing' });
+  assert.throws(() => tool.findProgram(path.join(root, 'none', 'openaunt.exe'), [open], ''), { kind: 'missing' });
 });
 
 test('is not misled by a link into an open folder', (t) => {
   const root = tempDir(t);
   const open = path.join(root, 'repo');
-  const program = makeProgram(open, 'bin', 'opencant');
+  const program = makeProgram(open, 'bin', 'openaunt');
   const link = path.join(root, 'link');
   // A junction needs no rights on Windows.
   fs.symlinkSync(path.dirname(program), link, 'junction');
-  assert.throws(() => tool.findProgram('opencant', [open], link), { kind: 'untrusted' });
+  assert.throws(() => tool.findProgram('openaunt', [open], link), { kind: 'untrusted' });
   assert.throws(() => tool.findProgram(path.join(link, path.basename(program)), [open], ''), { kind: 'untrusted' });
   // The other way round: the folder was opened through a link.
   const opened = path.join(root, 'opened');
@@ -112,7 +112,7 @@ test('is not misled by a link into an open folder', (t) => {
 test('is not misled by a link to a program in an open folder', (t) => {
   const root = tempDir(t);
   const open = path.join(root, 'repo');
-  const program = makeProgram(open, 'opencant');
+  const program = makeProgram(open, 'openaunt');
   const link = path.join(root, 'good', path.basename(program));
   fs.mkdirSync(path.dirname(link));
   try {
@@ -120,16 +120,16 @@ test('is not misled by a link to a program in an open folder', (t) => {
   } catch (err) {
     return t.skip(`no right to make a symbolic link (${err.code})`);
   }
-  assert.throws(() => tool.findProgram('opencant', [open], path.dirname(link)), { kind: 'untrusted' });
+  assert.throws(() => tool.findProgram('openaunt', [open], path.dirname(link)), { kind: 'untrusted' });
   assert.throws(() => tool.findProgram(link, [open], ''), { kind: 'untrusted' });
 });
 
 test('on Windows ignores letter case, honours PATHEXT and takes no script', { skip: !windows }, (t) => {
   const root = tempDir(t);
   const open = path.join(root, 'Repo');
-  const inside = makeProgram(open, 'opencant');
+  const inside = makeProgram(open, 'openaunt');
   assert.throws(() => tool.findProgram(inside.toUpperCase(), [open.toLowerCase()], ''), { kind: 'untrusted' });
-  assert.throws(() => tool.findProgram('opencant', [open.toLowerCase()], open.toUpperCase()), { kind: 'untrusted' });
+  assert.throws(() => tool.findProgram('openaunt', [open.toLowerCase()], open.toUpperCase()), { kind: 'untrusted' });
 
   const directory = path.join(root, 'good');
   fs.mkdirSync(directory);
@@ -216,13 +216,13 @@ test('refuses 50 MB of output, on stdout and in the SARIF file', async (t) => {
   assert.throws(() => tool.readOutput(file), { kind: 'size' });
 });
 
-test('says when a program is not there, or is not OpenCAnt or too old', async (t) => {
+test('says when a program is not there, or is not OpenAunt or too old', async (t) => {
   await assert.rejects(tool.runTool(path.join(tempDir(t), 'none.exe'), [], { cwd: os.tmpdir(), timeoutMs: 1000, untrusted: [] }), { kind: 'missing' });
   for (const text of [
-    "opencant: Unknown option '--sarif'. To specify",
+    "openaunt: Unknown option '--sarif'. To specify",
     'Unknown option: -P',
-    "python: Error while finding module specification for 'opencant.scanners' (ModuleNotFoundError: No module named 'opencant')",
-    'python: No module named opencant.scanners',
+    "python: Error while finding module specification for 'openaunt.scanners' (ModuleNotFoundError: No module named 'openaunt')",
+    'python: No module named openaunt.scanners',
   ]) assert.ok(tool.isMissing(text), text);
-  assert.ok(!tool.isMissing('opencant: fatal: not a git repository'));
+  assert.ok(!tool.isMissing('openaunt: fatal: not a git repository'));
 });

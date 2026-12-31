@@ -7,10 +7,10 @@ import unittest
 from functools import partial
 from unittest import mock
 
-from opencant.scanners.dependencies import _IndexNetwork
-from opencant.scanners.run import scan_everything
-from opencant.ui import server as ui_server
-from opencant.ui.scans import resolution
+from openaunt.scanners.dependencies import _IndexNetwork
+from openaunt.scanners.run import scan_everything
+from openaunt.ui import server as ui_server
+from openaunt.ui.scans import resolution
 from test_scanner_dependencies import Index, pinned
 from test_scanner_run import LODASH, Osv, npm_lock
 from test_ui_scans import FULL, ScanTestCase
@@ -84,7 +84,7 @@ class SwitchTest(ScanTestCase):
         # lodash, missing and loose have no version. Of the pinned ones, exact is only read with the option.
         self.assertEqual(preview["indexLookups"], {"unpinned": 3, "pinned": 2, "overLimit": 0, "osvMore": 4})
         self.assertEqual(preview["osvPackages"], 4)
-        with mock.patch("opencant.scanners.dependencies.MAX_INDEX_PACKAGES", 2):
+        with mock.patch("openaunt.scanners.dependencies.MAX_INDEX_PACKAGES", 2):
             limited = d.get(f"/repos/{repo['id']}/full-preview")["indexLookups"]
         self.assertEqual((limited["unpinned"] + limited["pinned"], limited["overLimit"]), (2, 3))
 
@@ -169,6 +169,50 @@ class SwitchTest(ScanTestCase):
         self.assertEqual(d.get("/sbom/components?search=lodash")["components"][0]["resolvedVersions"], 0)
 
 
+def needing(name, *texts):
+    return json.dumps({"info": {"name": name, "version": "1.5", "license_expression": "MIT", "requires_dist": texts}, "releases": {"1.5": [{"yanked": False}]}}).encode()
+
+
+class IndirectPackagesTest(ScanTestCase):
+    """What the pages need about the packages that others need."""
+
+    def scan(self, osv=True):
+        d = self.dashboard(make_stage=no_model, osv=Osv())
+        repo = d.add(self.temp_repo({"requirements.txt": "top>=1\nother\nheld==1\n"}))
+        answers = {"top": needing("top", "lodash<2", "torn>1", "held>1", "gone"), "other": needing("other", "torn<1"), "lodash": needing("lodash"), "torn": needing("torn"), "held/1": pinned("held", "1")}
+        with mock.patch.object(_IndexNetwork, "__call__", side_effect=AssertionError), mock.patch.object(ui_server, "scan_everything", partial(scan_everything, index_transport=Index(answers))):
+            run = d.run(repo, {**ONLY_LOCAL, "scanOsvLookup": osv, NAME: True})
+        return d, f"/repos/{repo['id']}/scans/{run['id']}"
+
+    def test_the_summary_has_what_was_followed(self):
+        for osv in (True, False):
+            d, scan = self.scan(osv)
+            followed = d.get(f"{scan}/report")["summaries"]["resolution"]["followed"]
+            self.assertEqual({name: followed[name] for name in ("named", "indirect", "conflicts", "isComplete", "targets")}, {
+                "named": 3, "indirect": 2, "conflicts": 2, "isComplete": False,
+                "targets": [{"environment": "CPython 3.13 on Linux, 64-bit (x86_64)", "basis": "default: no version declared in the project's dependency files"}],
+            })  # fmt: skip
+            self.assertEqual(followed["notFollowed"], {"the package index does not have it (required by another package)": 1})
+        # Of a scan that followed nothing.
+        self.assertIsNone(resolution({"summaries": {}}, [])["followed"])
+
+    def test_packages_with_a_conflict_are_not_among_the_healthy_ones(self):
+        d, scan = self.scan()
+        names = lambda tab: [(p["name"], p["version"]) for p in d.get(f"{scan}/packages?tab={tab}&details=true")["packages"]]
+        self.assertEqual({tab: names(tab) for tab in ("vulnerable", "conflicts", "healthy", "dismissed")}, {"vulnerable": [("lodash", "1.5")], "conflicts": [("held", "1"), ("torn", "")], "healthy": [("other", "1.5"), ("top", "1.5")], "dismissed": []})
+        held, torn = d.get(f"{scan}/packages?tab=conflicts&details=true")["packages"]
+        self.assertEqual(held["conflicts"], [{"file": "requirements.txt", "why": "requirements conflict: some exclude the version", "requirements": [{"requirement": "held>1", "by": "top 1.5"}], "more": 0}])
+        self.assertEqual([r["by"] for r in torn["conflicts"][0]["requirements"]], ["top 1.5", "other 1.5"])
+        [entry] = [k for k in d.get(f"{scan}/report")["kinds"] if k["kind"] == "sca"]
+        self.assertEqual(entry["extra"], {"healthyPackages": 2})
+        # Nothing is known about the licence of one without a version.
+        self.assertNotIn("torn", [p["name"] for p in d.get(f"{scan}/licences?tab=healthy")["licences"]])
+        [place] = d.get("/sbom/components/PyPI/torn")["repositories"]
+        self.assertEqual(len(place["manifests"][0]["conflicts"][0]["requirements"]), 2)
+        [package] = d.get(f"{scan}/packages?tab=vulnerable&details=true")["packages"]
+        self.assertEqual((package["resolved"]["target"], [n["name"] for n in package["path"]], "conflicts" in package), ("CPython 3.13 on Linux, 64-bit (x86_64)", ["top", "lodash"], False))
+
+
 class InventoryPagesTest(ScanTestCase):
     def scanned_locally(self, files):
         d = self.dashboard(make_stage=no_model)
@@ -213,18 +257,18 @@ class PageTest(UiTestCase):
     def test_the_page_names_the_option_as_the_readme_does_and_has_no_forbidden_construct(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         texts = {}
-        for name in ("README.md", "opencant/ui/public/app.js", "opencant/ui/public/index.html"):
+        for name in ("README.md", "openaunt/ui/public/app.js", "openaunt/ui/public/index.html"):
             with open(os.path.join(root, name), encoding="utf-8") as f:
                 texts[name] = f.read()
-        page = texts["opencant/ui/public/app.js"]
+        page = texts["openaunt/ui/public/app.js"]
         [label] = re.findall(r"const RESOLVE_LABEL = '(.+)';", page)
         self.assertEqual(texts["README.md"].count(f'"{label}"'), 3)
         # The command of the IDE page is that of the README.
         [command] = re.findall(r"const HOOK_COMMAND = '(.+)';", page)
         self.assertIn(f"#!/bin/sh\n{command}\n", texts["README.md"])
-        for name in ("opencant/ui/public/app.js", "opencant/ui/public/index.html"):
+        for name in ("openaunt/ui/public/app.js", "openaunt/ui/public/index.html"):
             self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|\son\w+=\"", texts[name]), name)
-        self.assertIn('href="#/ide"', texts["opencant/ui/public/index.html"])
+        self.assertIn('href="#/ide"', texts["openaunt/ui/public/index.html"])
 
 
 if __name__ == "__main__":

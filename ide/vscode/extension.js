@@ -4,29 +4,33 @@ const vscode = require('vscode');
 const problems = require('./problems');
 const tool = require('./tool');
 
+const SECTION = 'openaunt';
+// The settings from before the tool was renamed from OpenCAnt, for each that has no new value.
+const LEGACY_SECTION = 'opencant';
+
 const CONFIRMED = 'reviewConfirmedFor';
 const LIST_TIMEOUT_MS = 60_000;
 
 const MISSING =
-  'OpenCAnt was not found, or is too old for this extension. To install it, make a virtual environment outside your repositories and run "python -m pip install ." with its Python in a clone of the OpenCAnt repository. ' +
-  'Then set opencant.toolPath, and opencant.pythonPath for the built-in scanners, to the programs in it, in your user settings.';
+  'OpenAunt was not found, or is too old for this extension. To install it, make a virtual environment outside your repositories and run "python -m pip install ." with its Python in a clone of the OpenAunt repository. ' +
+  'Then set openaunt.toolPath, and openaunt.pythonPath for the built-in scanners, to the programs in it, in your user settings.';
 const FAILURES = {
   missing: MISSING,
-  untrusted: 'Nothing was run: the program for OpenCAnt is in an open folder or its repository, and nothing from there is run. Install OpenCAnt outside it, and set opencant.toolPath and opencant.pythonPath in your user settings.',
-  name: 'Nothing was run: opencant.toolPath and opencant.pythonPath must be a name to find on PATH, or an absolute path. On Windows the program must be an .exe or .com file.',
-  timeout: 'OpenCAnt was ended because it took longer than opencant.timeoutSeconds.',
-  size: 'OpenCAnt was ended or its result refused, because the output is too large.',
-  format: 'The output of OpenCAnt could not be read. The installed version may not fit this extension.',
-  failed: 'OpenCAnt could not finish. The OpenCAnt output channel shows why.',
+  untrusted: 'Nothing was run: the program for OpenAunt is in an open folder or its repository, and nothing from there is run. Install OpenAunt outside it, and set openaunt.toolPath and openaunt.pythonPath in your user settings.',
+  name: 'Nothing was run: openaunt.toolPath and openaunt.pythonPath must be a name to find on PATH, or an absolute path. On Windows the program must be an .exe or .com file.',
+  timeout: 'OpenAunt was ended because it took longer than openaunt.timeoutSeconds.',
+  size: 'OpenAunt was ended or its result refused, because the output is too large.',
+  format: 'The output of OpenAunt could not be read. The installed version may not fit this extension.',
+  failed: 'OpenAunt could not finish. The OpenAunt output channel shows why.',
 };
 
 function activate(context) {
-  const output = vscode.window.createOutputChannel('OpenCAnt');
-  const status = vscode.window.createStatusBarItem('opencant.counts', vscode.StatusBarAlignment.Left);
-  status.name = 'OpenCAnt';
+  const output = vscode.window.createOutputChannel('OpenAunt');
+  const status = vscode.window.createStatusBarItem('openaunt.counts', vscode.StatusBarAlignment.Left);
+  status.name = 'OpenAunt';
   status.command = 'workbench.actions.view.problems';
   // One for each kind of run, so that a run replaces only the problems of its own kind.
-  const collections = Object.fromEntries(['secrets', 'scanners', 'review'].map((kind) => [kind, vscode.languages.createDiagnosticCollection(`opencant-${kind}`)]));
+  const collections = Object.fromEntries(['secrets', 'scanners', 'review'].map((kind) => [kind, vscode.languages.createDiagnosticCollection(`openaunt-${kind}`)]));
   let running = null;
 
   const log = (text) => output.appendLine(problems.clean(text));
@@ -37,13 +41,16 @@ function activate(context) {
   }
 
   function setting(name, type, fallback) {
-    const value = vscode.workspace.getConfiguration('opencant').get(name);
+    const isSet = (section) => Object.entries(vscode.workspace.getConfiguration(section).inspect(name) ?? {}).some(([scope, value]) => /^(?:global|workspace).*Value$/.test(scope) && value !== undefined);
+    const section = !isSet(SECTION) && isSet(LEGACY_SECTION) ? LEGACY_SECTION : SECTION;
+    const value = vscode.workspace.getConfiguration(section).get(name);
     return typeof value === type && value !== '' ? value : fallback;
   }
 
   /** A setting that names a program: from the user settings only, whatever the editor makes of a value in a workspace. */
   function programSetting(name, fallback) {
-    const value = vscode.workspace.getConfiguration('opencant').inspect(name)?.globalValue;
+    const [current, old] = [SECTION, LEGACY_SECTION].map((section) => vscode.workspace.getConfiguration(section).inspect(name)?.globalValue);
+    const value = current ?? old;
     return typeof value === 'string' && value !== '' ? value : fallback;
   }
 
@@ -85,7 +92,7 @@ function activate(context) {
     return result;
   }
 
-  const runTool = (...rest) => run('toolPath', 'opencant', ...rest);
+  const runTool = (...rest) => run('toolPath', 'openaunt', ...rest);
   // Not in the repository: `python` can be a shim, of pyenv for example, that a file in the working directory tells which Python to run.
   const runPython = (args, timeoutMs) => run('pythonPath', 'python', args, storage(), timeoutMs);
 
@@ -102,7 +109,7 @@ function activate(context) {
     }
   }
 
-  /** A run of `opencant`. The problems come from its SARIF file, which it leaves out when part of a review failed. */
+  /** A run of `openaunt`. The problems come from its SARIF file, which it leaves out when part of a review failed. */
   async function runWithSarif(argsFor, cwd, timeoutMs) {
     const directory = fs.mkdtempSync(path.join(storage(), 'run-'));
     try {
@@ -127,7 +134,7 @@ function activate(context) {
     const levels = { error: vscode.DiagnosticSeverity.Error, warning: vscode.DiagnosticSeverity.Warning, information: vscode.DiagnosticSeverity.Information };
     // The tool names a line only. The editor cuts the range at the end of it.
     const diagnostic = new vscode.Diagnostic(new vscode.Range(line - 1, 0, line - 1, 10_000), message, levels[severity]);
-    diagnostic.source = 'OpenCAnt';
+    diagnostic.source = 'OpenAunt';
     diagnostic.code = code;
     return diagnostic;
   }
@@ -182,16 +189,16 @@ function activate(context) {
     collections[kind].set([...byFile].map(([file, diagnostics]) => [vscode.Uri.file(file), diagnostics]));
     const total = counts.error + counts.warning + counts.information;
     const partly = incomplete || failure;
-    status.text = `OpenCAnt $(error) ${counts.error} $(warning) ${counts.warning} $(info) ${counts.information}${partly ? ' (incomplete)' : ''}`;
-    status.tooltip = `Last OpenCAnt run: ${title}. ${total} problem(s)${partly ? ', and part of the run failed' : ''}. Click to open the Problems panel.`;
+    status.text = `OpenAunt $(error) ${counts.error} $(warning) ${counts.warning} $(info) ${counts.information}${partly ? ' (incomplete)' : ''}`;
+    status.tooltip = `Last OpenAunt run: ${title}. ${total} problem(s)${partly ? ', and part of the run failed' : ''}. Click to open the Problems panel.`;
     status.show();
     log(`${total} problem(s)`);
-    if (incomplete) show('showWarningMessage', `OpenCAnt: part of the run failed. ${total} problem(s) found in the rest.`);
-    else if (!failure) vscode.window.showInformationMessage(`OpenCAnt: ${total} problem(s) found.`);
+    if (incomplete) show('showWarningMessage', `OpenAunt: part of the run failed. ${total} problem(s) found in the rest.`);
+    else if (!failure) vscode.window.showInformationMessage(`OpenAunt: ${total} problem(s) found.`);
   }
 
   async function scanSecrets(found) {
-    await scan('secrets', 'OpenCAnt: scanning tracked files for secrets', found, (...where) => runWithSarif(tool.secretsArgs, ...where));
+    await scan('secrets', 'OpenAunt: scanning tracked files for secrets', found, (...where) => runWithSarif(tool.secretsArgs, ...where));
   }
 
   async function pickAndRunScanners(found) {
@@ -203,11 +210,11 @@ function activate(context) {
     const selected = Array.isArray(wanted) && wanted.length ? wanted : names.defaults;
     const picked = await vscode.window.showQuickPick(
       names.all.map((label) => ({ label, picked: selected.includes(label) })),
-      { canPickMany: true, title: 'OpenCAnt: the scanners to run', placeHolder: 'They run on this computer, without a network connection' }
+      { canPickMany: true, title: 'OpenAunt: the scanners to run', placeHolder: 'They run on this computer, without a network connection' }
     );
     if (!picked?.length) return;
     const chosen = picked.map(({ label }) => label);
-    await scan('scanners', 'OpenCAnt: running the built-in scanners', found, (...where) => runScanners(chosen, ...where));
+    await scan('scanners', 'OpenAunt: running the built-in scanners', found, (...where) => runScanners(chosen, ...where));
   }
 
   async function reviewChanges(found) {
@@ -215,21 +222,21 @@ function activate(context) {
     const confirmed = context.workspaceState.get(CONFIRMED) ?? [];
     if ([...found.keys()].some((repository) => !confirmed.includes(repository))) {
       const question =
-        'OpenCAnt will send the uncommitted changes of every open git repository, also those outside the folders you opened, to the Claude API, at the cost of your own API key. ' +
+        'OpenAunt will send the uncommitted changes of every open git repository, also those outside the folders you opened, to the Claude API, at the cost of your own API key. ' +
         'That includes untracked files and any secrets in them, the review rules, and any repository file the model chooses to read.';
       if ((await vscode.window.showWarningMessage(question, { modal: true }, 'Review')) !== 'Review') return;
       await context.workspaceState.update(CONFIRMED, [...new Set([...confirmed, ...found.keys()])]);
     }
-    await scan('review', 'OpenCAnt: reviewing your uncommitted changes', found, (...where) => runWithSarif(tool.reviewArgs, ...where));
+    await scan('review', 'OpenAunt: reviewing your uncommitted changes', found, (...where) => runWithSarif(tool.reviewArgs, ...where));
   }
 
   /** The handler of a command that runs the tool: one at a time, in the repositories of the workspace. */
   const exclusive = (action) => async () => {
-    if (running) return void vscode.window.showInformationMessage('OpenCAnt is already running.');
+    if (running) return void vscode.window.showInformationMessage('OpenAunt is already running.');
     running = new AbortController();
     try {
       const found = repositories();
-      if (!found.size) return void vscode.window.showErrorMessage('OpenCAnt needs an open folder that is in a git repository.');
+      if (!found.size) return void vscode.window.showErrorMessage('OpenAunt needs an open folder that is in a git repository.');
       await action(found);
     } catch (err) {
       report(err);
@@ -244,9 +251,9 @@ function activate(context) {
   }
 
   async function openDashboard() {
-    const message = 'To start the dashboard, run "opencant ui" in a terminal outside the repository and open the address it prints.';
+    const message = 'To start the dashboard, run "openaunt ui" in a terminal outside the repository and open the address it prints.';
     // Not into a terminal: a workspace can choose its shell, and other extensions press Enter in it.
-    if ((await vscode.window.showInformationMessage(message, 'Copy command')) === 'Copy command') await vscode.env.clipboard.writeText('opencant ui');
+    if ((await vscode.window.showInformationMessage(message, 'Copy command')) === 'Copy command') await vscode.env.clipboard.writeText('openaunt ui');
   }
 
   context.subscriptions.push(
@@ -254,11 +261,11 @@ function activate(context) {
     status,
     ...Object.values(collections),
     { dispose: () => running?.abort() },
-    vscode.commands.registerCommand('opencant.scanSecrets', exclusive(scanSecrets)),
-    vscode.commands.registerCommand('opencant.runScanners', exclusive(pickAndRunScanners)),
-    vscode.commands.registerCommand('opencant.reviewChanges', exclusive(reviewChanges)),
-    vscode.commands.registerCommand('opencant.clearProblems', clearProblems),
-    vscode.commands.registerCommand('opencant.openDashboard', openDashboard)
+    vscode.commands.registerCommand('openaunt.scanSecrets', exclusive(scanSecrets)),
+    vscode.commands.registerCommand('openaunt.runScanners', exclusive(pickAndRunScanners)),
+    vscode.commands.registerCommand('openaunt.reviewChanges', exclusive(reviewChanges)),
+    vscode.commands.registerCommand('openaunt.clearProblems', clearProblems),
+    vscode.commands.registerCommand('openaunt.openDashboard', openDashboard)
   );
 }
 

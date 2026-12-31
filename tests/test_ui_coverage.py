@@ -7,13 +7,13 @@ import threading
 import unittest
 from unittest import mock
 
-from opencant import cli
-from opencant.gitdiff import git
-from opencant.scanners.run import KINDS
-from opencant.ui import gates
-from opencant.ui import server as ui_server
-from opencant.ui.repo import HttpError
-from opencant.ui.store import MAX_RESULTS, Store, iso_date, new_run_id, now_ms
+from openaunt import cli
+from openaunt.gitdiff import git
+from openaunt.scanners.run import KINDS
+from openaunt.ui import gates
+from openaunt.ui import server as ui_server
+from openaunt.ui.repo import HttpError
+from openaunt.ui.store import MAX_RESULTS, Store, iso_date, new_run_id, now_ms
 from test_gitdiff import commit_all, write
 from test_ui_server import finding, stored_run
 from test_ui_scans import FULL, OFF, ScanTestCase
@@ -140,7 +140,7 @@ class UploadTest(CoverageTestCase):
 
     def test_only_this_endpoint_takes_a_large_body_and_not_more_than_28_mb(self):
         d, repo, url = self.opened()
-        headers = {"X-OpenCAnt-Token": d.token, "Content-Type": "application/json"}
+        headers = {"X-OpenAunt-Token": d.token, "Content-Type": "application/json"}
 
         def post(target, size, method="POST"):
             return d.raw(method, f"/api{target}", {**headers, "Content-Length": str(size)}, " " * min(size, 1024 * 1024 + 1))
@@ -208,7 +208,7 @@ class UploadTest(CoverageTestCase):
             d.api("DELETE", f"/repos/{repo['id']}")
             return original(*args)
 
-        with mock.patch("opencant.ui.coverage.parse_report", parse):
+        with mock.patch("openaunt.ui.coverage.parse_report", parse):
             self.assertEqual(d.api("POST", url, {"commit": head(repo["path"]), "report": lcov(a=1)})[0], 404)
         self.assertEqual(os.listdir(os.path.join(d.home, "coverage")), [other["id"]])
 
@@ -290,7 +290,7 @@ class GateRulesTest(unittest.TestCase):
 
     def test_gates_are_checked(self):
         sast, cover = {"id": "x", "gate": "sast", "threshold": 0}, {"id": "x", "gate": "coverage", "threshold": 80}
-        self.assertEqual(gates.check_gates([sast]), [{"id": "x", "gate": "sast", "enabled": True, "operator": "more_than", "threshold": 0, "severity": "minor"}])
+        self.assertEqual(gates.check_gates([sast]), [{"id": "x", "gate": "sast", "enabled": True, "operator": "more_than", "threshold": 0, "severity": "minor", "testCode": False}])
         self.assertEqual(gates.check_gates([{**sast, "threshold": 5.0}])[0]["threshold"], 5)
         self.assertEqual(len(gates.check_gates([{**sast, "id": str(i)} for i in range(30)])), 30)
         for bad in [
@@ -306,7 +306,7 @@ class GateRulesTest(unittest.TestCase):
 
 def sast(*severities):
     found = [finding(file="a.js", line=i + 1, severity=severity, category="security", title=f"t{i}", rule=f"R{i}", cwe=None, snippet=f"s{i}") for i, severity in enumerate(severities)]
-    return mock.patch("opencant.scanners.run.scan_sast", return_value={"findings": found, "skipped": [], "errors": []})
+    return mock.patch("openaunt.scanners.run.scan_sast", return_value={"findings": found, "skipped": [], "errors": []})
 
 
 class GateTest(CoverageTestCase):
@@ -372,7 +372,7 @@ class GateTest(CoverageTestCase):
         self.assertEqual(self.results()[0]["status"], "passed")
 
     def test_a_scanner_that_breaks_fails_its_gate(self):
-        with mock.patch("opencant.scanners.run.scan_iac", side_effect=OSError(13, "x", "C:/private")):
+        with mock.patch("openaunt.scanners.run.scan_iac", side_effect=OSError(13, "x", "C:/private")):
             run = self.d.run(self.repo, OFF)
         self.assertEqual(run["status"], "done")
         [result] = self.results()
@@ -406,7 +406,7 @@ class GateTest(CoverageTestCase):
         secrets = d.run(repo, {"kind": "secrets"})
         self.assertEqual(self.results(), [])
         self.assertEqual(self.evaluate(secrets)[0], 404)
-        with mock.patch("opencant.ui.server.scan_everything", side_effect=OSError("x")):
+        with mock.patch("openaunt.ui.server.scan_everything", side_effect=OSError("x")):
             failed = d.run(repo, FULL)
         self.assertEqual((failed["status"], self.evaluate(failed)[0], self.results()), ("failed", 409, []))
         for bad in [{}, {"runId": 5}, {"runId": ""}, {"runId": secrets["id"], "more": 1}]:
@@ -418,7 +418,7 @@ class GateTest(CoverageTestCase):
         self.assertEqual(len(self.results()), MAX_RESULTS)
 
     def test_a_result_that_cannot_be_stored_is_an_error_of_the_scan(self):
-        with mock.patch.object(self.d.store, "add_gate_result", side_effect=PermissionError(13, "x")), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+        with mock.patch.object(self.d.store, "add_gate_result", side_effect=PermissionError(13, "x")), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
             run = self.d.run(self.repo, OFF)
         self.assertEqual((run["status"], run["errors"]), ("done", ["The quality gates could not be evaluated; the terminal has the details."]))
 
@@ -472,7 +472,7 @@ class GateTest(CoverageTestCase):
         before = files()
         for target in targets:
             self.assertEqual(d.raw("GET", f"/api/{target}").status, 401, target)
-            self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenCAnt-Token": d.token}).status, 200, target)
+            self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenAunt-Token": d.token}).status, 200, target)
         for method, pattern in routes:
             self.assertEqual(d.api(method, re.sub(r"\(.*?\)", "0", pattern).removeprefix("/api"), {}, headers={})[0], 401, pattern)
         self.assertEqual(files(), before)
@@ -487,7 +487,7 @@ class CommandTest(CoverageTestCase):
         file = os.path.join(self.temp_dir(), "lcov.info")
         write(os.path.dirname(file), {"lcov.info": lcov(a=900)})
         said = []
-        with mock.patch.dict(os.environ, {"OPENCANT_HOME": d.home}), mock.patch.object(cli, "_out", said.append), mock.patch.object(cli, "_err", said.append):
+        with mock.patch.dict(os.environ, {"OPENAUNT_HOME": d.home}), mock.patch.object(cli, "_out", said.append), mock.patch.object(cli, "_err", said.append):
             self.assertEqual(cli._coverage([file, "--repo", root]), 0)
             write(os.path.dirname(file), {"lcov.info": lcov(a=880)})
             self.assertEqual(cli._coverage([file, "--repo", root, "--commit", head(root)[:8], "--branch", "x/y"]), 0)

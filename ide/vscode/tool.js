@@ -11,7 +11,7 @@ const secretsArgs = (sarifFile) => ['--secrets-only', '--full', '--json', '--sar
 const reviewArgs = (sarifFile) => ['--json', '--sarif', sarifFile];
 
 // -I: Python takes no code from the working directory, from PYTHONPATH or from the packages of the user.
-const SCANNERS = ['-I', '-m', 'opencant.scanners'];
+const SCANNERS = ['-I', '-m', 'openaunt.scanners'];
 const scannerListArgs = () => [...SCANNERS, '--help'];
 const scannerArgs = (names, folder) => [...SCANNERS, '--json', '--offline', '--only', names.join(','), folder];
 
@@ -190,6 +190,6 @@ function readOutput(file, maxBytes = MAX_OUTPUT_BYTES) {
 }
 
 /** Whether the stderr of a failed run says that the tool is not there, or lacks an option used here. */
-const isMissing = (stderr) => /No module named '?opencant|Unknown option|unrecognized arguments|Python was not found/.test(stderr);
+const isMissing = (stderr) => /No module named '?openaunt|Unknown option|unrecognized arguments|Python was not found/.test(stderr);
 
 module.exports = { secretsArgs, reviewArgs, scannerListArgs, scannerArgs, parseScannerNames, findProgram, childEnvironment, realPath, runTool, readOutput, isMissing };

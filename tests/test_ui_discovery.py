@@ -8,16 +8,16 @@ import time
 from types import SimpleNamespace
 from unittest import main, mock
 
-from opencant import dast, recon
-from opencant.recon import discover
-from opencant.ui import ownership
-from opencant.ui import server as ui_server
-from opencant.ui.store import MAX_DISCOVERIES, Store, iso_date, now_ms
+from openaunt import dast, recon
+from openaunt.recon import discover
+from openaunt.ui import ownership
+from openaunt.ui import server as ui_server
+from openaunt.ui.store import MAX_DISCOVERIES, Store, iso_date, now_ms
 from test_recon import DMARC, DOMAIN, NOW, SPF, Clock, Internet, hosts_at
 from test_ui_security import DAY, PROOF, Dns, add_target, stored_check, stored_target
 from test_ui_server import UiTestCase
 
-RECORD = f"_opencant-verify.{DOMAIN}"
+RECORD = f"_openaunt-verify.{DOMAIN}"
 HOUR = ui_server.DISCOVERY_PAUSE
 OLD = "2025-01-01T00:00:00.000Z"
 HOSTILE = "<img src=x onerror=alert(1)>\u202e"
@@ -112,12 +112,12 @@ class QualificationTest(DiscoveryCase):
     def test_a_record_at_a_host_proves_that_host_only(self):
         d = self.dashboard()
         target = add_target(d, f"https://www.{DOMAIN}")
-        self.assertEqual(target["verification"]["name"], f"_opencant-verify.www.{DOMAIN}")
+        self.assertEqual(target["verification"]["name"], f"_openaunt-verify.www.{DOMAIN}")
         self.assertEqual(self.domains(d), [f"www.{DOMAIN}"])
         # With the record to publish, and why it would not be enough to add it.
-        self.refused(d, DOMAIN, RECORD, target["publish"]["dns"]["value"], f"Remove its record at _opencant-verify.www.{DOMAIN}")
+        self.refused(d, DOMAIN, RECORD, target["publish"]["dns"]["value"], f"Remove its record at _openaunt-verify.www.{DOMAIN}")
         waiting = d.get("/discoveries/domains")["waiting"]
-        self.assertEqual([(row["domain"], row["foundAt"], row["record"]["name"]) for row in waiting], [(DOMAIN, f"_opencant-verify.www.{DOMAIN}", RECORD)])
+        self.assertEqual([(row["domain"], row["foundAt"], row["record"]["name"]) for row in waiting], [(DOMAIN, f"_openaunt-verify.www.{DOMAIN}", RECORD)])
         self.assertEqual(self.finished(d, f"www.{DOMAIN}")["status"], "done")
         self.assertEqual(self.fake.calls, [((f"www.{DOMAIN}",), {"confirmed": True})])
 
@@ -126,7 +126,7 @@ class QualificationTest(DiscoveryCase):
         target = add_target(d, f"https://app.{DOMAIN}", verify=False)
         d.server.dashboard._txt.records[RECORD] = [target["publish"]["dns"]["value"]]
         self.assertEqual(d.api("POST", f"/web-targets/{target['id']}/verify")[1]["target"]["verification"]["name"], RECORD)
-        self.refused(d, f"app.{DOMAIN}", f"_opencant-verify.app.{DOMAIN}")
+        self.refused(d, f"app.{DOMAIN}", f"_openaunt-verify.app.{DOMAIN}")
         self.refused(d, f"x.app.{DOMAIN}", f"Add a site of x.app.{DOMAIN}")
         self.assertEqual(self.finished(d)["targetId"], target["id"])
 
@@ -160,7 +160,7 @@ class QualificationTest(DiscoveryCase):
             self.assertEqual(d.api("POST", "/discoveries", {"domain": "bank.com", **more})[0], 400)
         stored = d.store.read_web_target(target["id"])
         # A name that is not one of this target, one of an earlier version, and one of another method.
-        for verification in ({"name": "_opencant-verify.bank.com"}, {"name": "_opencant-verify.com"}, {"name": None}, {"name": [RECORD]}, {"method": "file"}, {"verified": False}):
+        for verification in ({"name": "_openaunt-verify.bank.com"}, {"name": "_openaunt-verify.com"}, {"name": None}, {"name": [RECORD]}, {"method": "file"}, {"verified": False}):
             d.store.save_web_target({**stored, "verification": {**stored["verification"], **verification}})
             self.refused(d, DOMAIN)
             self.refused(d, "bank.com")
@@ -170,7 +170,7 @@ class QualificationTest(DiscoveryCase):
 
     def test_a_shared_domain_is_never_discovered(self):
         d = self.dashboard()
-        self.assertEqual(add_target(d, "https://github.io")["verification"]["name"], "_opencant-verify.github.io")
+        self.assertEqual(add_target(d, "https://github.io")["verification"]["name"], "_openaunt-verify.github.io")
         self.assertEqual((self.domains(d), d.get("/discoveries/domains")["waiting"]), ([], []))
         self.refused(d, "github.io", status=400)
 
@@ -201,7 +201,7 @@ class QualificationTest(DiscoveryCase):
         d.server.dashboard._txt.records.update({RECORD: value})
         d.api("POST", f"/web-targets/{target['id']}/verify")
         self.age(d, target["id"])
-        d.server.dashboard._txt.records = {f"_opencant-verify.www.{DOMAIN}": value}
+        d.server.dashboard._txt.records = {f"_openaunt-verify.www.{DOMAIN}": value}
         self.refused(d, DOMAIN)
 
     def test_a_site_under_a_proven_domain_is_verified_by_its_record(self):
@@ -291,7 +291,7 @@ class RunTest(DiscoveryCase):
                 raise OSError("disk")
             save(row)
 
-        with mock.patch.object(d.store, "save_discovery", once), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+        with mock.patch.object(d.store, "save_discovery", once), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
             row = self.finished(d)
         self.assertEqual((row["status"], len(row["errors"])), ("done", 1))
         self.assertIn("could not be saved", row["errors"][0])
@@ -341,11 +341,11 @@ class RunTest(DiscoveryCase):
         row = self.finished(d)
         self.assertEqual((row["result"], row["errors"]), (result, [HOSTILE]))
         self.assertEqual(Store(d.home).read_discovery(row["id"]), row)
-        response = d.raw("GET", f"/api/discoveries/{row['id']}", {"X-OpenCAnt-Token": d.token})
+        response = d.raw("GET", f"/api/discoveries/{row['id']}", {"X-OpenAunt-Token": d.token})
         self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
         self.assert_safe(response)
         id = d.api("POST", "/assessments", {"name": "a", "scope": "b", "discoveryId": row["id"]})[1]["id"]
-        report = d.raw("GET", f"/api/assessments/{id}?format=html", {"X-OpenCAnt-Token": d.token}).text
+        report = d.raw("GET", f"/api/assessments/{id}?format=html", {"X-OpenAunt-Token": d.token}).text
         self.assertNotIn("<img", report)
         self.assertNotIn("\u202e", report)
 
@@ -361,7 +361,7 @@ class WayTest(DiscoveryCase):
             self.real.append(host)
             raise OSError("no network in a test")
 
-        for patch in (mock.patch.object(recon, "discover", discover), mock.patch.object(recon, "time", Clock()), mock.patch("opencant.recon._Service.__call__", service, create=True)):
+        for patch in (mock.patch.object(recon, "discover", discover), mock.patch.object(recon, "time", Clock()), mock.patch("openaunt.recon._Service.__call__", service, create=True)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -422,10 +422,15 @@ class AssessmentTest(DiscoveryCase):
         status, answer = self.make(d, discoveryId=None)
         self.assertEqual((status, d.get(f"/assessments/{answer['id']}?format=json")["discovery"]), (201, None))
 
-    def test_a_discovery_alone_makes_a_report_without_a_grade(self):
+    def test_a_discovery_the_dashboard_ran_is_graded_by_its_findings(self):
         d, _ = self.proven()
         status, answer = self.make(d, discoveryId=self.finished(d)["id"])
-        self.assertEqual((status, answer["summary"]["grade"]), (201, None))
+        self.assertEqual((status, answer["summary"]["grade"]), (201, "D"))
+        report = d.get(f"/assessments/{answer['id']}?format=json")
+        # Plain http on both sites gives the D. The other 13 are headers, security.txt and DKIM.
+        self.assertEqual(sorted(entry["severity"] for entry in report["register"]), ["High"] * 2 + ["Low"] * 13)
+        done = {row["what"]: row["answer"] for row in report["meta"]["done"]}
+        self.assertEqual((done["Passive requests to the hosts of the organisation"], done["Hosts of the organisation that got these requests"]), ("6", "2"))
         self.assertEqual(self.make(d)[0], 400)
 
     def test_data_and_other_ids_are_refused(self):
@@ -454,8 +459,8 @@ class EndpointTest(DiscoveryCase):
         before = files()
         for method, target in routes:
             self.assertEqual(d.api(method, f"/{target}", {}, headers={})[0], 401, target)
-            self.assertEqual(d.api(method, f"/{target}", {}, headers={"X-OpenCAnt-Token": "x"})[0], 401, target)
-            token = {"X-OpenCAnt-Token": d.token}
+            self.assertEqual(d.api(method, f"/{target}", {}, headers={"X-OpenAunt-Token": "x"})[0], 401, target)
+            token = {"X-OpenAunt-Token": d.token}
             if method == "GET":
                 response = d.raw("GET", f"/api/{target}", token)
                 self.assertEqual(response.status, 200, target)

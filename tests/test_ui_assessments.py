@@ -9,11 +9,11 @@ from unittest import main, mock
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from opencant.ui import scans
-from opencant.ui import server as ui_server
-from opencant.ui.store import MAX_ASSESSMENTS, Store
-from opencant.ui.workbook import MIME, SHEET
-from test_assessment import DAY_1, DAY_2, DAY_3, audit, code_finding, covered, scan, scan_finding, web
+from openaunt.ui import scans
+from openaunt.ui import server as ui_server
+from openaunt.ui.store import MAX_ASSESSMENTS, Store
+from openaunt.ui.workbook import MIME, SHEET
+from test_assessment import DAY_1, DAY_2, DAY_3, FOUND_AT, WEAK, audit, code_finding, covered, own_discovery, scan, scan_finding, web
 from test_gitdiff import write
 from test_ui_security import Dns, auditor, stored_check, stored_target
 from test_ui_server import UiTestCase, stored_run
@@ -87,7 +87,7 @@ class CreateTest(AssessmentCase):
         self.audited(d, repo, code_finding("Path, again", line=30, **path), code_finding("Redirect", file="y.py", cwe="CWE-601"), day=DAY_2, errors=["x"])
         merged = {("SQL injection", 12), ("Path, again", 30), ("Redirect", 12)}
         self.assertEqual(current(), merged)
-        self.assertIn("SQL injection", d.raw("GET", "/api/report", {"X-OpenCAnt-Token": d.token}).text)
+        self.assertIn("SQL injection", d.raw("GET", "/api/report", {"X-OpenAunt-Token": d.token}).text)
         # Without an earlier report too, what only the older one has counts.
         report = self.make(d)
         self.assertEqual({title: status for (_, title), status in self.statuses(report).items()}, {"SQL injection": "unverified", "Path, again": "open", "Redirect": "open"})
@@ -204,7 +204,28 @@ class CreateTest(AssessmentCase):
         self.assertEqual(d.get("/assessments"), {"assessments": []})
         # What the page sends when no file is attached.
         self.assertIsNone(self.make(d, discovery=None)["discovery"])
-        self.assertEqual(d.raw("POST", "/api/assessments", {"X-OpenCAnt-Token": d.token, "Content-Type": "application/json", "Content-Length": str(ui_server.MAX_BODY + 1)}, " " * (ui_server.MAX_BODY + 1)).status, 413)
+        self.assertEqual(d.raw("POST", "/api/assessments", {"X-OpenAunt-Token": d.token, "Content-Type": "application/json", "Content-Length": str(ui_server.MAX_BODY + 1)}, " " * (ui_server.MAX_BODY + 1)).status, 413)
+
+    def test_a_stored_discovery_is_the_work_of_the_tool(self):
+        d, _ = self.opened()
+        d.store.save_web_target(stored_target())
+        for day, more in [(DAY_1, WEAK), (DAY_2, {}), (DAY_3, WEAK)]:
+            self.checked(d, day, **more)
+        id, result = "20260301T100000000Z-00000000", own_discovery()
+        del result["time"]
+        d.store.save_discovery({"id": id, "domain": "example.com", "targetId": stored_target()["id"], "startedAt": FOUND_AT, "finishedAt": FOUND_AT, "status": "done", "progress": [], "errors": result["errors"], "result": result, "summary": {}, "checks": {}})
+        report = self.make(d, discoveryId=id)
+        done = {row["what"]: row["answer"] for row in report["meta"]["done"]}
+        self.assertEqual((done["Passive requests to the hosts of the organisation"], len(report["evidence"]["requests"])), ("9", 9))
+        self.assertEqual([entry["rule"] for entry in report["register"]], ["OC-EMAIL-DMARC", "OC-WEB-CSP-MISSING", "OC-WEB-SECURITY-TXT", "OC-EMAIL-DKIM"])
+        self.assertIn("the certificate log failed", report["summary"]["basis"])
+        # The checks that no report rests on are in the history.
+        self.assertEqual([(item["time"], item["status"]) for item in report["details"][1]["history"]], [(DAY_1, "seen"), (DAY_2, "not seen"), (DAY_3, "seen"), (FOUND_AT, "open")])
+        answer = d.server.dashboard.assessment_download((d.get("/assessments")["assessments"][0]["id"],), {"format": "xlsx"}, {})
+        with ZipFile(io.BytesIO(answer.content)) as archive:
+            text = "".join(archive.read(name).decode() for name in archive.namelist() if name.startswith("xl/worksheets/"))
+        for shown in (report["summary"]["basis"], "v=spf1 include:spf.mailer.example ~all", "6 of 22", "not evaluated"):
+            self.assertIn(shown, text)
 
     def test_b5_two_folders_with_one_name(self):
         above = [os.path.join(self.temp_repo({"api/a.js": "one\n"}), "api") for _ in range(2)]
@@ -314,10 +335,10 @@ class StorageTest(AssessmentCase):
         self.assertEqual([len(detail["history"]) for detail in self.make(d, repoId=repo["id"], targetId=None)["details"]], [2])
         self.assertEqual([len(detail["history"]) for detail in self.make(d, name="Another")["details"]], [1, 1])
         for format, type, start in [("html", "text/html", "<!doctype html>"), ("json", "application/json", "{")]:
-            answer = d.raw("GET", f"/api/assessments/{rows[0]['id']}?format={format}", {"X-OpenCAnt-Token": d.token})
+            answer = d.raw("GET", f"/api/assessments/{rows[0]['id']}?format={format}", {"X-OpenAunt-Token": d.token})
             self.assertEqual((answer.status, answer.text[: len(start)]), (200, start))
             self.assertTrue(answer.headers["Content-Type"].startswith(type))
-            self.assertRegex(answer.headers["Content-Disposition"], rf'\Aattachment; filename="opencant-assessment-Report-[0-9-]+\.{format}"\Z')
+            self.assertRegex(answer.headers["Content-Disposition"], rf'\Aattachment; filename="openaunt-assessment-Report-[0-9-]+\.{format}"\Z')
             self.assert_safe(answer)
         self.assertEqual(d.raw("GET", f"/api/assessments/{rows[0]['id']}").status, 401)
         self.assertEqual(d.api("GET", f"/assessments/{rows[0]['id']}?format=pdf")[0], 400)

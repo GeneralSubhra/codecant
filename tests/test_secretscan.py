@@ -1,8 +1,9 @@
+import base64
 import json
 import time
 import unittest
 
-from opencant.secretscan import SECRET_RULES, find_secrets, redact_secrets
+from openaunt.secretscan import SECRET_RULES, find_secrets, redact_secrets
 
 
 # Fake secrets are joined at runtime so that no secret-shaped string sits in this file.
@@ -39,6 +40,48 @@ SAMPLES = {
 SAMPLES["private-key"].append("-----BEGIN PGP " + "PRIVATE" + " KEY BLOCK-----")
 
 
+def part(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+def jwt(header='{"alg":"HS256","typ":"JWT"}', payload='{"sub":"4711"}', signature="q7Zp2LkW9sXv4TnB8hRc3JdF6gMy1QaE5uKo0iVx_-w"):
+    return f"{part(header)}.{part(payload)}.{signature}"
+
+
+SAMPLES["json-web-token"] = [
+    jwt(), jwt('{ "typ" : "JWT", "alg" : "RS256" }', signature="x9" * 171), jwt('{\n"alg":"ES256"}'), jwt('{\r\n\t"alg":"EdDSA"}'), jwt('{"alg":"none"}', signature=""),
+]  # fmt: skip
+
+
+class JsonWebTokenTest(unittest.TestCase):
+    def test_it_is_found_by_its_header_and_never_shown(self):
+        for before, after in [('t = "', '"'), ("Authorization: Bearer ", ""), ("(", ")"), ("https://a.example/?token=", "&b=1")]:
+            [found] = find_secrets(before + jwt() + after)
+            self.assertEqual((found["rule"], found["name"], found["redacted"]), ("json-web-token", "JSON Web Token", f"eyJh…({len(jwt())})"))
+            self.assertRegex(found["fingerprint"], r"\Ajson-web-token:[0-9a-f]{8}\Z")
+        self.assertNotIn(jwt(), redact_secrets(f"a **{jwt()}** b _{jwt()}_"))
+
+    def test_look_alikes_are_not_tokens(self):
+        for value in [
+            "1.2.3", "1.25.0-beta.1", "module.sub_module.function_name", "eyJ.eyJ.abc",
+            # An object without the member, one with another type of it, no object, no JSON, and no text.
+            jwt('{"typ":"JWT","kid":"a"}'), jwt('{"alg":256,"typ":"JWT"}'), jwt('{"a":[{"alg":"HS256"}]}'), jwt('["alg","HS256","JWT"]'), jwt('{"alg":"HS256","typ"'), "eyJ" + "hbGciOi" * 5 + ".e30." + "a" * 43,
+            # A blob, two parts, no payload, and the five parts of an encrypted one.
+            part('{"alg":"HS256","typ":"JWT"}'), ".".join(jwt().split(".")[:2]), jwt(payload=""), jwt() + ".abc.def", "x" + jwt(), "_" + jwt(),
+            # Over the limit of a header.
+            jwt('{"alg":"HS256","x5c":"' + "a" * 5000 + '"}'),
+        ]:  # fmt: skip
+            self.assertEqual(rules(f't = "{value}"'), [], value[:80])
+
+    def test_long_hostile_text_takes_no_time(self):
+        header = part('{"alg":"HS256","typ":"JWT"}')
+        for text in [f"_{header}" * 25_000, f"{header}." * 25_000, f"_{header}_." * 25_000, "eyJ" * 330_000, f"{header}." + "a" * 1_000_000 + "-", part('{"a":' + "[" * 700) + ".a.b "]:
+            start = time.perf_counter()
+            find_secrets(text)
+            redact_secrets(text)
+            self.assertLess(time.perf_counter() - start, 2, text[:60])
+
+
 class SecretScanTest(unittest.TestCase):
     def test_find_secrets_matches_every_rule(self):
         self.assertEqual(list(SAMPLES), [r["id"] for r in SECRET_RULES])
@@ -72,7 +115,7 @@ class SecretScanTest(unittest.TestCase):
         self.assertEqual(rules("\U0001f600" * 5_000 + " " + GITHUB), [])
 
     def test_find_secrets_honors_the_allow_marker(self):
-        self.assertEqual(find_secrets(f"{GITHUB} // opencant:allow-secret"), [])
+        self.assertEqual(find_secrets(f"{GITHUB} // openaunt:allow-secret"), [])
 
     def test_find_secrets_redacts_in_order_of_position_the_same_way_every_call(self):
         line = f"{GITHUB} {AWS}"

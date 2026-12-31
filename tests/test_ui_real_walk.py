@@ -6,14 +6,14 @@ import time
 import unittest
 from unittest import mock
 
-from opencant.scanners.crypto import scan_crypto
-from opencant.scanners.run import KINDS, identified
-from opencant.ui import scans
-from opencant.ui.inventory import algorithm_rows, cbom_summary, is_quantum_vulnerable, priority, sbom_summary
-from opencant.ui.report import html_report, markdown_report
+from openaunt.scanners.crypto import scan_crypto
+from openaunt.scanners.run import KINDS, identified
+from openaunt.ui import scans
+from openaunt.ui.inventory import algorithm_rows, cbom_summary, is_quantum_vulnerable, priority, sbom_summary
+from openaunt.ui.report import html_report, markdown_report
 from test_gitdiff import write
 from test_scanner_run import Osv, advisory, npm_lock
-from opencant.ui.store import new_run_id
+from openaunt.ui.store import new_run_id
 from test_ui_hotlist import found, package, scored
 from test_ui_inventory import asset, component, stock
 from test_ui_scans import FULL, MODEL, OFF, ScanTestCase
@@ -439,19 +439,19 @@ class ReviewTest(ScanTestCase):
         repo = d.add(self.temp_repo({"app.py": code, "page.js": "document.title = 'x';\nconsole.log(1);\n", "program.js": "const a = 1;\nconsole.log(a);\n"}))
         first = d.run(repo, OFF)
         self.assertEqual([f["file"] for f in first["findings"] if f.get("rule") == "OC-AP-JS-005"], ["page.js"])
-        write(repo["path"], {"app.py": "result = eval(input())  # opencant:ignore\nmissing = result == None  # opencant: ignore\n"})
+        write(repo["path"], {"app.py": "result = eval(input())  # openaunt:ignore\nmissing = result == None  # openaunt: ignore\n"})
         second = d.run(repo, OFF)
         self.assertFalse([f for f in second["findings"] if f["file"] == "app.py" and f["kind"] in ("sast", "antipattern")])
         fixed = {f["kind"] for f in d.get("/reports/fixed")["fixed"]["findings"]}
         self.assertEqual(("sast" in fixed, "antipattern" in fixed), (True, False))
         # One id that is known and is not the rule of the line, and one that is not known.
         for named in ("OC-AP-PY-001", "OC-AP-PY-999"):
-            write(repo["path"], {"app.py": f"{code.rstrip()}  # opencant: ignore {named}\n"})
+            write(repo["path"], {"app.py": f"{code.rstrip()}  # openaunt: ignore {named}\n"})
             run = d.run(repo, OFF)
             self.assertTrue([f for f in run["findings"] if f["file"] == "app.py" and f["kind"] == "antipattern"], named)
         self.assertIn("OC-AP-PY-999", str(run["skippedByKind"]["antipattern"]))
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for name, text in {"opencant/ui/public/app.js": "So does one that an ignore comment in the code now leaves out", "README.md": "an unknown id silences nothing and is listed among the skipped items"}.items():
+        for name, text in {"openaunt/ui/public/app.js": "So does one that an ignore comment in the code now leaves out", "README.md": "an unknown id silences nothing and is listed among the skipped items"}.items():
             with open(os.path.join(root, name), encoding="utf-8") as f:
                 self.assertIn(text, f.read())
 

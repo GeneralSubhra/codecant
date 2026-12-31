@@ -17,10 +17,10 @@ from random import Random
 from types import SimpleNamespace
 from unittest import mock
 
-from opencant.gitdiff import git, long_path, real_path
-from opencant.ui import server as ui_server
-from opencant.ui.server import start_server
-from opencant.ui.store import iso_date, make_private, new_run_id, now_ms
+from openaunt.gitdiff import git, long_path, real_path
+from openaunt.ui import server as ui_server
+from openaunt.ui.server import start_server
+from openaunt.ui.store import iso_date, make_private, new_run_id, now_ms
 from test_gitdiff import temp_dir, temp_repo, write
 
 PROJECT = Path(__file__).parent.parent
@@ -93,7 +93,7 @@ class Dashboard:
 
     def __init__(self, test, make_stage=no_model, home=None, github=None, osv=no_osv, audit_stage=no_audit, web=no_web, txt=no_txt):
         self.home = home or test.temp_dir()
-        with mock.patch.dict(os.environ, {"OPENCANT_HOME": self.home}):
+        with mock.patch.dict(os.environ, {"OPENAUNT_HOME": self.home}):
             self.server = start_server(0, make_stage, github, osv, audit_stage, web, txt)
         self.port, self.token, self.url = self.server.port, self.server.token, self.server.url
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -135,7 +135,7 @@ class Dashboard:
         return answer.decode()
 
     def api(self, method, target, body=None, headers=None):
-        headers = {"X-OpenCAnt-Token": self.token} if headers is None else headers
+        headers = {"X-OpenAunt-Token": self.token} if headers is None else headers
         if method != "GET":
             headers = {"Content-Type": "application/json", **headers}
         response = self.raw(method, f"/api{target}", headers, None if body is None else json.dumps(body))
@@ -174,7 +174,7 @@ class UiTestCase(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def temp_dir(self):
-        return real_path(temp_dir(self, "opencant-ui-"))
+        return real_path(temp_dir(self, "openaunt-ui-"))
 
     def temp_repo(self, files=None):
         root = real_path(temp_repo(self, files or {"a.js": "one\n"}))
@@ -200,7 +200,7 @@ class LogTest(unittest.TestCase):
             for spelling in [path, long_path(path)]:
                 with mock.patch("sys.stderr", io.StringIO()) as stderr:
                     ui_server._log(PermissionError(13, "Permission denied", spelling))
-                self.assertRegex(stderr.getvalue(), rf"\Aopencant: E[A-Z]+: .+, open '{re.escape(path)}'\n\Z")
+                self.assertRegex(stderr.getvalue(), rf"\Aopenaunt: E[A-Z]+: .+, open '{re.escape(path)}'\n\Z")
 
 
 class ServerTest(UiTestCase):
@@ -210,8 +210,8 @@ class ServerTest(UiTestCase):
     def test_an_unexpected_error_answers_500_without_a_stack_trace_or_a_path(self):
         d = self.dashboard()
         error = PermissionError(13, "Permission denied", os.path.abspath("/private/place"))
-        with mock.patch("opencant.ui.store.read_text", side_effect=error):
-            response = d.raw("GET", "/api/repos", {"X-OpenCAnt-Token": d.token})
+        with mock.patch("openaunt.ui.store.read_text", side_effect=error):
+            response = d.raw("GET", "/api/repos", {"X-OpenAunt-Token": d.token})
         self.assertEqual(response.status, 500)
         self.assertEqual(list(json.loads(response.text)), ["error"])
         self.assertNotRegex(response.text, r"private|Permission|EACCES|Traceback|\.py")
@@ -222,7 +222,7 @@ class ServerTest(UiTestCase):
         d = self.dashboard()
         self.assertEqual(d.url, f"http://127.0.0.1:{d.port}/#token={d.token}")
         self.assertRegex(d.token, r"\A[0-9a-f]{64}\Z")
-        headers = {"X-OpenCAnt-Token": d.token}
+        headers = {"X-OpenAunt-Token": d.token}
         for host in ["evil.example", f"evil.example:{d.port}", "127.0.0.1", f"127.0.0.1:{d.port + 1}", f"localhost.evil.example:{d.port}", ""]:
             for target in ["/", "/api/state"]:
                 response = d.raw("GET", target, {**headers, "Host": host})
@@ -245,8 +245,8 @@ class ServerTest(UiTestCase):
 
     def test_the_api_needs_the_token_in_the_header_only(self):
         d = self.dashboard()
-        for headers in [{}, {"X-OpenCAnt-Token": ""}, {"X-OpenCAnt-Token": "x" * 64}, {"X-OpenCAnt-Token": f"{d.token}0"}, {"X-OpenCAnt-Token": "é" * 64}, {"Cookie": f"token={d.token}"}, {"Cookie": f"opencant-session-{d.port}={d.token}"}]:
-            response = d.raw("GET", f"/api/state?token={d.token}&X-OpenCAnt-Token={d.token}", headers)
+        for headers in [{}, {"X-OpenAunt-Token": ""}, {"X-OpenAunt-Token": "x" * 64}, {"X-OpenAunt-Token": f"{d.token}0"}, {"X-OpenAunt-Token": "é" * 64}, {"Cookie": f"token={d.token}"}, {"Cookie": f"openaunt-session-{d.port}={d.token}"}]:
+            response = d.raw("GET", f"/api/state?token={d.token}&X-OpenAunt-Token={d.token}", headers)
             self.assertEqual(response.status, 401)
             self.assertNotIn(d.token, response.text)
             self.assertIsNone(response.headers["Set-Cookie"])
@@ -255,7 +255,7 @@ class ServerTest(UiTestCase):
         d = self.dashboard()
 
         def post(type, body):
-            return d.raw("POST", "/api/repos", {"X-OpenCAnt-Token": d.token, **({"Content-Type": type} if type else {})}, body).status
+            return d.raw("POST", "/api/repos", {"X-OpenAunt-Token": d.token, **({"Content-Type": type} if type else {})}, body).status
 
         for type in [None, "text/plain", "application/x-www-form-urlencoded", "application/jsonx"]:
             self.assertEqual(post(type, "{}"), 415, type)
@@ -269,29 +269,34 @@ class ServerTest(UiTestCase):
         self.assertEqual(len(sized(1024 * 1024)), 1024 * 1024)
         self.assertEqual(post("application/json", sized(1024 * 1024)), 400)
         self.assertEqual(post("application/json", sized(1024 * 1024 + 1)), 413)
-        self.assertEqual(d.raw("GET", "/api/scan", {"X-OpenCAnt-Token": d.token}).status, 405)
+        self.assertEqual(d.raw("GET", "/api/scan", {"X-OpenAunt-Token": d.token}).status, 405)
 
     def test_only_the_listed_static_files_are_served(self):
         d = self.dashboard()
         page = d.raw("GET", "/")
         self.assertEqual(page.headers["Content-Type"], "text/html; charset=utf-8")
-        self.assertIn("OpenCAnt", page.text)
+        self.assertIn("OpenAunt", page.text)
         for name, type in {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8", "favicon.svg": "image/svg+xml"}.items():
             self.assertEqual(d.raw("GET", f"/{name}").headers["Content-Type"], type)
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{d.origin}/logo.jpg", timeout=30) as logo:
+            self.assertEqual((logo.headers["Content-Type"], logo.read()), ("image/jpeg", (PROJECT / "openaunt/ui/public/logo.jpg").read_bytes()))
+            self.assert_safe(logo)
+        self.assertEqual(set(ui_server.STATIC), {"/", "/app.js", "/style.css", "/favicon.svg", "/logo.jpg"})
+        self.assertEqual(page.text.count('src="/logo.jpg" alt="OpenAunt"'), 3)
         for target in ["/../server.py", "/..%2fserver.py", "/%2e%2e/server.py", "/..\\server.py", "/server.py", "/public/index.html", "//index.html", "/index.html", "//", "//app.js", "//api/state", "/app.js/", "/__class__"]:
-            self.assertEqual(d.raw("GET", target, {"X-OpenCAnt-Token": d.token}).status, 404, target)
+            self.assertEqual(d.raw("GET", target, {"X-OpenAunt-Token": d.token}).status, 404, target)
         self.assertEqual(d.raw("POST", "/").status, 405)
 
     def test_no_answer_sets_a_cookie_and_no_other_header_is_needed(self):
         d = self.dashboard()
         self.assertEqual(d.api("POST", "/repos/sync")[0], 200)
         for target in ["/", "/app.js", "/missing", "/api/state"]:
-            for headers in [{}, {"X-OpenCAnt-Token": d.token}]:
+            for headers in [{}, {"X-OpenAunt-Token": d.token}]:
                 self.assertIsNone(d.raw("GET", target, headers).headers["Set-Cookie"])
 
     def test_a_request_from_another_site_is_refused(self):
         d = self.dashboard()
-        token = {"X-OpenCAnt-Token": d.token}
+        token = {"X-OpenAunt-Token": d.token}
         for origin in ["https://evil.example", "null", "", f"http://127.0.0.1:{d.port + 1}", f"https://127.0.0.1:{d.port}", f"http://localhost:{d.port}", f"{d.origin}/", f"{d.origin}.evil.example"]:
             for method in ["GET", "POST"]:
                 self.assertEqual(d.api(method, "/repos", {}, {**token, "Origin": origin})[0], 403, origin)
@@ -304,7 +309,7 @@ class ServerTest(UiTestCase):
         d = self.dashboard()
         root = self.temp_repo()
         repo = d.add(root)
-        write(root, {"a.js": f"{SECRET}\n", ".opencant/rules.md": "x\n"})
+        write(root, {"a.js": f"{SECRET}\n", ".openaunt/rules.md": "x\n"})
         run = d.run(repo, {"kind": "secrets"})
         found = {"id": new_run_id(), "domain": "acme.com", "targetId": "x", "startedAt": run["startedAt"], "finishedAt": None, "status": "failed", "progress": [], "result": None, "summary": None, "checks": None, "errors": []}
         d.store.save_discovery(found)
@@ -314,7 +319,7 @@ class ServerTest(UiTestCase):
 
         before = files()
         id = repo["id"]
-        targets = ["state", "repos", "runs", f"runs/{id}/{run['id']}", "findings", "hotlist", "overview", f"repos/{id}/file?path=a.js", f"repos/{id}/guidance", f"repos/{id}/metrics", "report", "reports/fixed", "reports/quality", "github", f"repos/{id}/config", f"repos/{id}/full-preview", f"repos/{id}/scans", "pulls", "assessments", "discoveries", "discoveries/domains", f"discoveries/{found['id']}", f"repos/{id}/activity", f"repos/{id}/delivery", f"repos/{id}/review-metrics"]
+        targets = ["state", "profile", "repos", "runs", f"runs/{id}/{run['id']}", "findings", "hotlist", "overview", f"repos/{id}/file?path=a.js", f"repos/{id}/guidance", f"repos/{id}/metrics", "report", "reports/fixed", "reports/quality", "github", f"repos/{id}/config", f"repos/{id}/full-preview", f"repos/{id}/scans", f"repos/{id}/branches", f"repos/{id}/scan-plan", "pulls", "assessments", "discoveries", "discoveries/domains", f"discoveries/{found['id']}", f"repos/{id}/activity", f"repos/{id}/delivery", f"repos/{id}/review-metrics"]
         # Those about scans are in test_ui_scans.py, and those about coverage and gates in test_ui_coverage.py.
         # Those about audits, web sites and infrastructure are in test_ui_security.py, and the download of an assessment in test_ui_assessments.py.
         of_scans = sum(method == "GET" and bool(re.search("/scans/|/api/[sc]bom/|/coverage|/gates|/audits|/web-checks|/web-targets|/api/cloud/|/assessments/", pattern)) for method, pattern, _ in ui_server.ROUTES)
@@ -324,7 +329,7 @@ class ServerTest(UiTestCase):
         dashboard = d.server.dashboard
         with mock.patch.object(dashboard, "_find_github_repo", return_value={"fullName": "octo/app"}), mock.patch.object(dashboard.github, "_repo_data", return_value=[]):
             for target in targets:
-                self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenCAnt-Token": d.token}).status, 200, target)
+                self.assertEqual(d.raw("GET", f"/api/{target}", {"X-OpenAunt-Token": d.token}).status, 200, target)
                 self.assertEqual(files(), before, target)
 
     def test_a_get_leaves_a_damaged_file_alone_and_names_it(self):
@@ -418,7 +423,7 @@ class RefusedRequestTest(UiTestCase):
         self.assertNotRegex(answer, "(?i)marker|python|basehttp|<html|traceback|access-control")
 
     def head(self, d, *lines):
-        return "\r\n".join([*lines, f"Host: 127.0.0.1:{d.port}", f"X-OpenCAnt-Token: {d.token}", "Content-Type: application/json"]).encode()
+        return "\r\n".join([*lines, f"Host: 127.0.0.1:{d.port}", f"X-OpenAunt-Token: {d.token}", "Content-Type: application/json"]).encode()
 
     def test_a_malformed_request_is_answered_in_json_without_an_echo(self):
         d = self.dashboard()
@@ -454,7 +459,7 @@ class RefusedRequestTest(UiTestCase):
     def test_a_multipart_type_is_refused_like_any_other_that_is_not_json(self):
         d = self.dashboard()
         for type in ["multipart/form-data", "multipart/form-data; boundary=x", "multipart/mixed; boundary=", "message/rfc822", "message/delivery-status", "text/plain"]:
-            headers = {"X-OpenCAnt-Token": d.token, "Content-Type": type}
+            headers = {"X-OpenAunt-Token": d.token, "Content-Type": type}
             response = d.raw("POST", "/api/repos", headers, "{}")
             self.assertEqual((response.status, response.text), (415, '{"error":"Content-Type must be application/json"}'), type)
             self.assertEqual(d.raw("POST", "/api/repos", {**headers, "Host": "evil.example"}).status, 403)
@@ -554,7 +559,7 @@ class RefusedRequestTest(UiTestCase):
 
     def test_head_and_options_have_no_answer_of_their_own(self):
         d = self.dashboard()
-        token = {"X-OpenCAnt-Token": d.token}
+        token = {"X-OpenAunt-Token": d.token}
         for method in ["HEAD", "OPTIONS", "PATCH", "TRACE", "MARKER"]:
             for target, headers, status in [("/", {}, 405), ("/missing", {}, 404), ("/api/state", {}, 401), ("/api/state", token, 405), ("/api/missing", token, 404)]:
                 response = d.raw(method, target, headers)
@@ -589,10 +594,10 @@ class StartTest(UiTestCase):
         self.home, self.cwd = self.temp_dir(), self.temp_dir()
 
     def ui(self, *args):
-        return [sys.executable, "-m", "opencant.ui", *args]
+        return [sys.executable, "-m", "openaunt.ui", *args]
 
     def options(self):
-        env = {**os.environ, "OPENCANT_HOME": self.home, "PYTHONPATH": str(PROJECT)}
+        env = {**os.environ, "OPENAUNT_HOME": self.home, "PYTHONPATH": str(PROJECT)}
         return {"cwd": self.cwd, "env": env, "stdin": subprocess.DEVNULL, "encoding": "utf-8"}
 
     def test_it_refuses_a_bad_or_taken_port(self):
@@ -610,7 +615,7 @@ class StartTest(UiTestCase):
         ]:
             result = subprocess.run(self.ui(*args), capture_output=True, timeout=30, **self.options())
             self.assertEqual((result.returncode, result.stdout), (2, ""), args)
-            self.assertTrue(result.stderr.startswith(f"opencant: {message}"), result.stderr)
+            self.assertTrue(result.stderr.startswith(f"openaunt: {message}"), result.stderr)
             self.assertEqual(result.stderr.count("\n"), 1)
         result = subprocess.run(self.ui("--help"), capture_output=True, timeout=30, **self.options())
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -623,17 +628,17 @@ class StartTest(UiTestCase):
         free = [f"{letter}:\\" for letter in "QRSTUVWXYZ" if not os.path.exists(f"{letter}:\\")]
         if os.name == "nt" and free:
             options = self.options()
-            options["env"]["OPENCANT_HOME"] = f"{free[0]}nope\\x"
+            options["env"]["OPENAUNT_HOME"] = f"{free[0]}nope\\x"
             result = subprocess.run(self.ui("--port", "0"), capture_output=True, timeout=30, **options)
             self.assertEqual((result.returncode, result.stdout), (2, ""))
-            self.assertRegex(result.stderr, r"\Aopencant: the data directory .+ does not exist; .+\n\Z")
-            self.assertRaises(OSError, make_private, options["env"]["OPENCANT_HOME"])
+            self.assertRegex(result.stderr, r"\Aopenaunt: the data directory .+ does not exist; .+\n\Z")
+            self.assertRaises(OSError, make_private, options["env"]["OPENAUNT_HOME"])
 
     def read_url(self, process):
         self.addCleanup(process.stdout.close)
         # It is still running when a check here fails.
         self.addCleanup(lambda: (process.kill(), process.wait()))
-        match = re.fullmatch(r"OpenCAnt dashboard: (http://127\.0\.0\.1:[0-9]+)/#token=([0-9a-f]{64})\n", process.stdout.readline())
+        match = re.fullmatch(r"OpenAunt dashboard: (http://127\.0\.0\.1:[0-9]+)/#token=([0-9a-f]{64})\n", process.stdout.readline())
         self.assertTrue(match)
         self.assertEqual(process.stdout.readline(), "This link gives access to your registered repositories, so do not share it. Press Ctrl+C to stop.\n")
         return match[1], match[2]
@@ -643,14 +648,14 @@ class StartTest(UiTestCase):
         write(self.cwd, {"json.py": "raise SystemExit(9)\n", "anthropic.py": "raise SystemExit(9)\n"})
         process = subprocess.Popen(self.ui("--port", "0"), stdout=subprocess.PIPE, **self.options())
         origin, token = self.read_url(process)
-        with urllib.request.urlopen(urllib.request.Request(f"{origin}/api/state", headers={"X-OpenCAnt-Token": token}), timeout=20) as response:
+        with urllib.request.urlopen(urllib.request.Request(f"{origin}/api/state", headers={"X-OpenAunt-Token": token}), timeout=20) as response:
             state = json.load(response)
         self.assertEqual(state["dataDir"], self.home)
         self.assertIsInstance(state["hasApiKey"], bool)
 
     def test_ctrl_c_stops_it_without_a_traceback(self):
         # A signal cannot be sent to only one process on Windows. This does in the process what Ctrl+C does.
-        code = "import _thread, sys, threading\nfrom opencant.ui.server import main\nthreading.Thread(target=lambda: (sys.stdin.read(), _thread.interrupt_main()), daemon=True).start()\nsys.exit(main(['--port', '0']))"
+        code = "import _thread, sys, threading\nfrom openaunt.ui.server import main\nthreading.Thread(target=lambda: (sys.stdin.read(), _thread.interrupt_main()), daemon=True).start()\nsys.exit(main(['--port', '0']))"
         process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **{**self.options(), "stdin": subprocess.PIPE})
         self.addCleanup(process.stderr.close)
         self.read_url(process)

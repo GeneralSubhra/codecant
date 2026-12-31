@@ -11,7 +11,7 @@ ACTION = (ROOT / "action.yml").read_text("utf-8")
 INPUTS = {
     "anthropic-api-key": (True, None),
     "github-token": (False, "${{ github.token }}"),
-    "model": (False, "claude-opus-5-6"),
+    "model": (False, "claude-sonnet-5-6"),
     "effort": (False, "medium"),
     "fail-on": (False, "critical"),
     "comment-on": (False, "major"),
@@ -125,7 +125,7 @@ class ActionTest(unittest.TestCase):
         _, review = run_scripts()
         self.assertEqual(
             re.findall(r"launcher='(.*)'", review),
-            ["import os, sys; sys.path.append(sys.argv.pop(1)); from opencant.cli import main; os.chdir(sys.argv.pop(1)); sys.exit(main())"],
+            ["import os, sys; sys.path.append(sys.argv.pop(1)); from openaunt.cli import main; os.chdir(sys.argv.pop(1)); sys.exit(main())"],
         )
         self.assertIn('venv/bin/python -I -B -c "$launcher" "$GITHUB_ACTION_PATH" "$repository" ', review)
         self.assertLess(review.index('cd "$DIRECTORY"'), review.index('"$launcher"'))

@@ -11,9 +11,9 @@ import urllib.parse
 from datetime import datetime, timezone
 from unittest import mock
 
-from opencant import dast, recon
-from opencant.dast import Response
-from opencant.recon import CONTROLS, SELECTORS, discover, summarise_recon
+from openaunt import dast, recon
+from openaunt.dast import Response
+from openaunt.recon import CONTROLS, SELECTORS, discover, summarise_recon
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 DOMAIN = "acme.com"

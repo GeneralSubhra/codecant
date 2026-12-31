@@ -11,12 +11,12 @@ from unittest import mock
 
 from test_gitdiff import temp_repo, write
 
-from opencant import gitdiff
-from opencant.dast import Response
-from opencant.gitdiff import read_text
-from opencant.scanners import MEGABYTE, complexity, dependencies, sbom
-from opencant.scanners import run as scanner_run
-from opencant.scanners.dependencies import ADVISORY_URL, QUERY_URL, PackageIndex, scan_dependencies
+from openaunt import gitdiff
+from openaunt.dast import Response
+from openaunt.gitdiff import read_text
+from openaunt.scanners import MEGABYTE, complexity, dependencies, sbom
+from openaunt.scanners import run as scanner_run
+from openaunt.scanners.dependencies import ADVISORY_URL, QUERY_URL, PackageIndex, scan_dependencies
 
 # Recorded from api.osv.dev on 2026-12-30 and trimmed. An empty result stands for a package without advisories.
 BATCH = {
@@ -367,7 +367,7 @@ class VulnerabilityTest(DependenciesTest):
                 },
             ],
         )
-        self.assertEqual((result["errors"], result["skipped"]), ([], [{"path": "Python dependencies", "reason": "their lock files record no licences, so these were not checked"}]))
+        self.assertEqual((result["errors"], result["skipped"]), ([], [{"path": "requirements.txt", "reason": dependencies.NOT_JUDGED}, {"path": "Python dependencies", "reason": "their lock files record no licences, so these were not checked"}]))
         # Nothing but names and versions is sent.
         self.assertEqual(osv.queries[0][0], {"package": {"name": "ecdsa", "ecosystem": "PyPI"}, "version": "0.19.2"})
         self.assertEqual(len(osv.lookups), 4)
@@ -736,7 +736,7 @@ class RelationTest(DependenciesTest):
         real = dependencies._related
         with mock.patch.object(dependencies, "_related", related):
             result = self.scan(files, offline=True)
-        self.assertEqual([s["reason"] for s in result["skipped"] if "graph" in s["reason"]], list(problems))
+        self.assertEqual([s["reason"] for s in result["skipped"] if "graph" in s["reason"] and s["reason"] != dependencies.NOT_JUDGED], list(problems))
         return found
 
     def unknown(self, packages=EXPECTED):
@@ -1141,7 +1141,7 @@ class FetchTest(unittest.TestCase):
             dependencies._fetch(QUERY_URL, b"{}")
         requests = [call.args[0] for call in opened.call_args_list]
         self.assertEqual([(r.get_method(), r.full_url) for r in requests], [("GET", ADVISORY_URL + "GHSA-1"), ("POST", QUERY_URL)])
-        self.assertEqual(requests[1].headers, {"User-agent": "opencant", "Content-type": "application/json"})
+        self.assertEqual(requests[1].headers, {"User-agent": "openaunt", "Content-type": "application/json"})
         self.assertEqual(opened.call_args.kwargs, {"timeout": 20})
 
     @contextlib.contextmanager
@@ -1206,7 +1206,7 @@ class LicenceTest(DependenciesTest):
         for licence in ["SEE LICENSE IN LICENSE.md", "MIT/X11", "MIT AND", "(MIT", "MIT MIT", "x" * 200 + " y"]:
             self.assertEqual(self.licence(licence), [(f"({licence if len(licence) <= 100 else licence[:99] + '…'})", unknown)])
         self.assertEqual(self.licence("UNLICENSED"), [("(UNLICENSED)", "The package says that it is not licensed for use by others.")])
-        self.assertEqual(self.licence("CC-BY-NC-4.0"), [("(CC-BY-NC-4.0)", "This licence is not on OpenCAnt's list of permissive licences.")])
+        self.assertEqual(self.licence("CC-BY-NC-4.0"), [("(CC-BY-NC-4.0)", "This licence is not on OpenAunt's list of permissive licences.")])
 
     def test_a_missing_licence_is_reported_unless_for_development(self):
         self.assertEqual(self.licence(None), [("(missing)", "The lock file records no licence for this package")])
@@ -1242,6 +1242,9 @@ class Index:
     @property
     def asked(self):
         return sorted(path.removeprefix("/pypi/").removesuffix("/json") for *_, path, _ in self.requests)
+
+
+TARGET = "CPython 3.13 on Linux, 64-bit (x86_64)"
 
 
 class ResolutionTest(DependenciesTest):
@@ -1318,7 +1321,7 @@ class ResolutionTest(DependenciesTest):
         result, web, components = self.resolve(files, answers, osv)
         self.assertEqual(web.asked, ["ecdsa", "flask/3.0.0"])
         self.assertEqual(queried(osv), [("PyPI", "ecdsa", "0.19.2"), ("PyPI", "flask", "3.0.0")])
-        resolved = {"from": "Ecdsa[gmpy2] >=0.10,<1", "how": "newest matching release on the package index", "on": datetime.now(timezone.utc).date().isoformat()}
+        resolved = {"from": "Ecdsa[gmpy2] >=0.10,<1", "how": "newest matching release on the package index", "on": datetime.now(timezone.utc).date().isoformat(), "target": TARGET}
         self.assertEqual([f["title"] for f in result["findings"]], ["Dependency licence to check: ecdsa 0.19.2 (GPL-3.0-only)", "Vulnerable dependency ecdsa 0.19.2: GHSA-wj6h-64fc-37mp"])
         for item in [*result["findings"], components[0]]:
             self.assertEqual((item["resolved"], item["relation"], item["line"], item["file"]), (resolved, "direct", 2, "requirements.txt"))
@@ -1444,7 +1447,7 @@ class ResolutionTest(DependenciesTest):
             _, _, [component] = self.resolve({"pyproject.toml": f"[project]\nrequires-python = '{python}'\ndependencies = ['a']\n"}, answers)
             self.assertEqual(component["version"], version, python)
         files = {"pyproject.toml": "[project]\nrequires-python = '==3.7.*'\ndependencies = ['a>=2']\n"}
-        self.assertIn("no matching release supports the Python versions that the project declares", self.reasons(files, answers)[0][1])
+        self.assertIn("no matching release supports the Python version of the target environment", self.reasons(files, answers)[0][1])
 
     def test_pyproject(self):
         text = """[project]
@@ -1463,9 +1466,9 @@ python = "^3.11"
 a = "^1"
 e = "^2"
 """
-        answers = {name: project(name, "1.0", "2.0") for name in "acd"} | {"b/1.0": pinned("b", "1.0")}
+        answers = {name: project(name, "1.0", "2.0") for name in "acd"} | {"b/1.0": pinned("b", "1.0"), "c/1.0": pinned("c", "1.0")}
         result, web, components = self.resolve({"pyproject.toml": text}, answers)
-        self.assertEqual(web.asked, ["a", "b/1.0", "c", "d"])
+        self.assertEqual(web.asked, ["a", "b/1.0", "c", "c/1.0", "d"])
         self.assertEqual([(c["name"], c["version"], c["line"], c["dev"], c["relation"], "resolved" in c) for c in components], [("a", "2.0", 5, False, "direct", True), ("b", "1.0", 6, False, "direct", False), ("c", "1.0", 9, False, "direct", True), ("d", "2.0", 11, True, "direct", True)])
         self.assertIn("1 requirement(s) in the tables of Poetry were not resolved", result["skipped"][0]["reason"])
         # The versions of a project with a lock file are in that, also of a member of a workspace.
@@ -1578,9 +1581,12 @@ e = "^2"
 
     def test_a_licence_of_another_version_is_not_taken(self):
         result, web, components = self.resolve({"requirements.txt": "a<2\n"}, {"a": project("a", "1.0", "2.0")})
-        self.assertEqual((web.asked, components[0]["version"], components[0]["licence"]), (["a"], "1.0", None))
+        self.assertEqual((web.asked, components[0]["version"], components[0]["licence"]), (["a", "a/1.0"], "1.0", None))
         self.assertEqual(result["findings"], [])
-        self.assertEqual(result["skipped"], [{"path": "Python dependencies", "reason": "the licences of 1 package version(s) were not read, because the answer of the package index has the licence of another version: a 1.0"}])
+        self.assertEqual(result["skipped"][-1], {"path": "Python dependencies", "reason": "the licences of 1 package version(s) were not read, because the package index does not have it: a 1.0"})
+        # Without following what it needs, there is no request for that version.
+        result, web, _ = self.resolve({"requirements.txt": "# generated by x\na<2\n"}, {"a": project("a", "1.0", "2.0")})
+        self.assertEqual((web.asked, result["skipped"]), (["a"], [{"path": "Python dependencies", "reason": "the licences of 1 package version(s) were not read, because the answer of the package index has the licence of another version: a 1.0"}]))
         # The index writes 1.0 for 1.0.0.
         self.assertEqual(self.resolve({"requirements.txt": "a==1.0.0\n"}, {"a/1.0.0": pinned("a", "1.0")})[2][0]["licence"], "MIT")
 
@@ -1623,14 +1629,17 @@ e = "^2"
             result, web, _ = self.resolve({"requirements.txt": "p==1\nq==1\na\nb\na>1\n"}, {name: project(name, "1", "2") for name in "ab"} | {"p/1": pinned("p", "1")})
         # Those without a version first.
         self.assertEqual(web.asked, ["a", "b", "p/1"])
-        self.assertEqual(result["skipped"], [{"path": "Python dependencies", "reason": "the licences of 1 package version(s) were not read, because the limit is 300 packages in one scan: q 1"}])
-        result, web, _ = self.resolve({"requirements.txt": "".join(f"p{i}\n" for i in range(310))})
-        self.assertEqual(len(web.requests), 300)
-        self.assertIn("10 requirement(s) were not resolved, because the limit is 300 packages in one scan: p300, p301, p302, p303, p304 and 5 more", [s["reason"] for s in result["skipped"]])
+        self.assertEqual((result["skipped"][0], result["skipped"][-1]), (
+            {"path": "requirements.txt", "reason": "1 requirement(s) were not resolved, because what it needs is not known, as the limit is 600 packages in one scan: q 1"},
+            {"path": "Python dependencies", "reason": "the licences of 1 package version(s) were not read, because the limit is 600 packages in one scan: q 1"},
+        ))  # fmt: skip
+        result, web, _ = self.resolve({"requirements.txt": "".join(f"p{i}\n" for i in range(610))})
+        self.assertEqual(len(web.requests), 600)
+        self.assertIn("10 requirement(s) were not resolved, because the limit is 600 packages in one scan: p600, p601, p602, p603, p604 and 5 more", [s["reason"] for s in result["skipped"]])
 
     def test_the_limit_on_requirements(self):
         with mock.patch.object(dependencies, "MAX_REQUIREMENTS", 2), mock.patch.object(dependencies, "MAX_ENTRIES", 2):
-            result, web, _ = self.resolve({"a/requirements.txt": "a\nb\nc\n-e x\nd==1\n", "b/requirements.txt": "e\n"}, {name: project(name, "1") for name in "abce"})
+            result, web, _ = self.resolve({"a/requirements.txt": "# generated by x\na\nb\nc\n-e x\nd==1\n", "b/requirements.txt": "e\n"}, {name: project(name, "1") for name in "abce"})
         self.assertEqual(web.asked, ["a", "b", "d/1"])
         reason = "{} requirement(s) were not resolved, because the limit is 5000 requirements in one file and in one scan{}"
         self.assertEqual([s for s in result["skipped"] if s["path"] != "Python dependencies"], [{"path": "a/requirements.txt", "reason": reason.format(2, "")}, {"path": "b/requirements.txt", "reason": reason.format(1, ": e")}])
@@ -1722,7 +1731,7 @@ e = "^2"
         with mock.patch.object(dependencies.time, "monotonic", lambda: seconds), mock.patch.object(dependencies, "MAX_IN_FLIGHT", 1), mock.patch.object(dependencies, "INDEX_DEADLINE", 25):
             index.ask([(f"p{i}", None) for i in range(5)])
         self.assertEqual(timeouts, [10, 10, 5])
-        self.assertEqual(list(index.answers.values())[3:], ["the limit for all requests to the package index is 180 seconds"] * 2)
+        self.assertEqual(list(index.answers.values())[3:], ["the limit for all requests to the package index is 300 seconds"] * 2)
 
     def test_excluded_and_vendored_files_are_not_sent(self):
         files = {"old/requirements.txt": "a\nb==1\n", "vendor/x/requirements.txt": "c\nd==1\n", "vendor/pyproject.toml": "[project]\ndependencies = ['e']\n"}
@@ -1758,12 +1767,362 @@ e = "^2"
                 self.assertEqual((large.truncated, len(large.body)), (True, 101))
             finally:
                 server.shutdown()
-        self.assertEqual(seen, [("GET", path, "opencant", "127.0.0.1") for path in ("/pypi/a/json", "/pypi/moved/json", "/pypi/a/json")])
+        self.assertEqual(seen, [("GET", path, "openaunt", "127.0.0.1") for path in ("/pypi/a/json", "/pypi/moved/json", "/pypi/a/json")])
         # As every other host, the index is only contacted at public addresses.
-        with mock.patch("opencant.dast._look_up", lambda host, timeout: ["10.0.0.1"]):
+        with mock.patch("openaunt.dast._look_up", lambda host, timeout: ["10.0.0.1"]):
             index = PackageIndex()
             index.ask([("a", None)])
         self.assertIn("the name resolves to a non-public address", index.answers["a", None])
+
+
+def declared(packages, yanked=(), **over):
+    """Answers of the package index: `packages` has the requirements of each version of each name, the newest one last. `over` has fields of their info."""
+    answers = {}
+    for name, versions in packages.items():
+        final = [version for version in versions if (name, version) not in yanked] or list(versions)
+        answers[name] = project(name, *versions, yanked=[version for version in versions if (name, version) in yanked], info={"version": final[-1], "requires_dist": versions[final[-1]], **over})
+        answers |= {f"{name}/{version}": pinned(name, version, requires_dist=needs, yanked=(name, version) in yanked, **over) for version, needs in versions.items()}
+    return answers
+
+
+class IndirectTest(DependenciesTest):
+    """What the packages that a project names need."""
+
+    resolve = ResolutionTest.resolve
+
+    def follow(self, text, packages, files=(), yanked=(), **options):
+        """The components of a requirements file by name, with the result and the fake index in self."""
+        self.result, self.web, components = self.resolve({"requirements.txt": text, **dict(files)}, packages if any(isinstance(answer, bytes) for answer in packages.values()) else declared(packages, yanked), **options)
+        self.components = components
+        self.numbers = self.result.get("summary", {}).get("pythonResolution")
+        return {c["name"]: c for c in components}
+
+    def versions(self, *args, **options):
+        return {name: c["version"] for name, c in self.follow(*args, **options).items()}
+
+    def reasons(self):
+        return [s["reason"] for s in self.result["skipped"] if s["path"] != "Python dependencies"]
+
+    def test_a_chain_of_three_levels(self):
+        packages = {"a": {"1.0": ["B_b>=1,<3"]}, "b-b": {"1.0": None, "2.0": ["c (>=1)"], "3.0": ["x"]}, "c": {"1.0": [], "1.5": ["d==1.0"]}, "d": {"1.0": None, "2.0": None}}
+        osv = Osv({("PyPI", "c", "1.5"): BATCH["PyPI", "ecdsa", "0.19.2"]})
+        found = self.follow("# x\na>=1\n", packages, osv=osv)
+        self.assertEqual({name: c["version"] for name, c in found.items()}, {"a": "1.0", "b-b": "2.0", "c": "1.5", "d": "1.0"})
+        # Names alone where the newest version is the one, the version as well for others, and only the version where a requirement names it.
+        self.assertEqual(self.web.asked, ["a", "b-b", "b-b/2.0", "c", "d/1.0"])
+        self.assertEqual(queried(osv), [("PyPI", name, version) for name, version in [("a", "1.0"), ("b-b", "2.0"), ("c", "1.5"), ("d", "1.0")]])
+        day = datetime.now(timezone.utc).date().isoformat()
+        node = lambda name, version: {"name": name, "version": version}
+        [finding] = [f for f in self.result["findings"] if f["category"] == "security"]
+        for item in (found["c"], finding):
+            self.assertEqual({key: item[key] for key in ("relation", "introducedBy", "introducedByMore", "path", "pathMore", "resolved", "file", "line")}, {
+                "relation": "transitive", "introducedBy": [node("a", "1.0")], "introducedByMore": 0, "path": [node("a", "1.0"), node("b-b", "2.0"), node("c", "1.5")], "pathMore": 0,
+                "resolved": {"from": "c (>=1)", "how": "newest matching release, following requirements declared on the package index", "on": day, "target": TARGET}, "file": "requirements.txt", "line": 2,
+            })  # fmt: skip
+            self.assertNotIn("conflict", item)
+        self.assertIn(f"No file of the project pins this version. It is the one that a new installation for {TARGET} would most likely get on {day}.", finding["body"])
+        self.assertEqual((found["c"]["direct"], found["c"]["licence"], found["a"]["relation"]), (False, "MIT", "direct"))
+        self.assertEqual(self.numbers, {"on": day, "targets": [{"environment": TARGET, "basis": "default: no version declared in the project's dependency files"}], "named": 1, "indirect": 3, "conflicts": 0, "notApplicable": 0, "notFollowed": {}, "isComplete": True})
+        self.assertEqual(self.result["skipped"], [{"path": "Python dependencies", "reason": f"1 package(s) that the project names need 3 other(s), in the newest matching releases of {day} for {TARGET} (default: no version declared in the project's dependency files). This is what a new installation there would most likely get, not what is deployed. 0 package(s) have requirements that conflict. 0 declared requirement(s) are for other environments or for extras that nothing asks for."}])
+
+    def test_two_dependents_constrain_one_package(self):
+        packages = {"a": {"1": ["c>=2"]}, "b": {"1": ["c<4,!=3.5"]}, "c": {"1": [], "2": [], "3": [], "3.5": [], "4": []}}
+        found = self.follow("a\nb==1\n", packages)
+        self.assertEqual((found["c"]["version"], found["c"]["resolved"]["from"], [n["name"] for n in found["c"]["introducedBy"]]), ("3", "c>=2 and c<4,!=3.5", ["a", "b"]))
+        self.assertEqual((self.numbers["conflicts"], self.numbers["isComplete"]), (0, True))
+        # So does what the project says about it without naming it as a requirement of its own.
+        found = self.follow("-c constraints.txt\na\n", packages, {"constraints.txt": "c<3\n"})
+        self.assertEqual((found["c"]["version"], found["c"]["resolved"]["from"]), ("2", "c>=2 and c<3"))
+
+    def test_requirements_that_conflict(self):
+        packages = {"a": {"1": ["c>=2", "d"]}, "b": {"1": ["c<2"]}, "c": {"1": ["x"], "2": ["x"]}, "d": {"1": ["b2"]}, "b2": {"1": ["d<1", "a"]}}
+        osv = Osv({})
+        found = self.follow("a\nb\n", packages, osv=osv)
+        self.assertEqual((found["c"]["version"], found["c"]["purl"], "resolved" in found["c"], found["c"]["licence"]), ("", "pkg:pypi/c", False, None))
+        self.assertEqual(found["c"]["conflict"], {"why": "requirements conflict: no final release that is not yanked satisfies all of them", "requirements": [{"requirement": "c>=2", "by": "a 1"}, {"requirement": "c<2", "by": "b 1"}], "more": 0})
+        self.assertEqual(found["c"]["path"], [{"name": "a", "version": "1"}, {"name": "c", "version": None}])
+        self.assertNotIn("c", [name for _, name, _ in queried(osv)])
+        self.assertNotIn("x", found)
+        # One that is found when the version is decided does not change it.
+        self.assertEqual((found["d"]["version"], found["d"]["conflict"]), ("1", {"why": "requirements conflict: some exclude the version", "requirements": [{"requirement": "d<1", "by": "b2 1"}], "more": 0}))
+        self.assertEqual((self.numbers["conflicts"], self.numbers["isComplete"]), (2, False))
+        self.assertIn("incomplete", self.result["skipped"][-1]["reason"])
+        self.assertEqual(self.reasons(), ["1 requirement(s) were not resolved, because requirements conflict: no final release that is not yanked satisfies all of them (required by another package): c"])
+        document = sbom.to_cyclonedx(self.components, "x")
+        [unknown] = [c for c in document["components"] if c["name"] == "c"]
+        self.assertEqual(("version" in unknown, unknown["properties"]), (False, [{"name": "openaunt:conflict", "value": "requirements conflict: no final release that is not yanked satisfies all of them: c>=2 (a 1), c<2 (b 1)"}]))
+        # Also on a package that the project itself names.
+        found = self.follow("a\nc==1\n", packages)
+        self.assertEqual((found["c"]["relation"], found["c"]["version"], found["c"]["conflict"]["requirements"]), ("direct", "1", [{"requirement": "c>=2", "by": "a 1"}]))
+
+    def test_cycles_end(self):
+        packages = {"a": {"1": ["b", "a[x]", "a"]}, "b": {"1": ["c"]}, "c": {"1": ["b[y]", "a"]}}
+        found = self.follow("a\n", packages)
+        self.assertEqual((sorted(found), [n["name"] for n in found["c"]["path"]]), (["a", "b", "c"], ["a", "b", "c"]))
+
+    def test_extras(self):
+        packages = {
+            "a": {"1": ["base", "one; extra == 'x_1'", "two; extra == 'y'", "a[y]; extra == 'all'", "three; python_version < '3' and extra == 'x-1'"]},
+            "b": {"1": ["a[all]"]},
+            **{name: {"1": []} for name in ("base", "one", "two", "three")},
+        }
+        for text, names in {"a": "a base", "a[X.1]": "a base one", "a[x-1,y]==1": "a base one two", "a[all]>=1": "a base two", "a[nope]": "a base", "a\nb": "a b base two", "a[x_1]==1\nloose": "a base one"}.items():
+            self.assertEqual(" ".join(sorted(self.follow(f"{text}\nz\n", packages))), names, text)
+        self.follow("a[x-1]\n", packages)
+        self.assertEqual(self.numbers["notApplicable"], 3)
+
+    def test_each_variable_and_operator_of_markers(self):
+        variables = dependencies._Target("3.12", "", "").variables | {"extra": ""}
+        for marker, expected in {
+            "python_version >= '3.8'": True, "python_version < '3.10'": False, "python_version == '3.12'": True, "python_version != '3.12'": False, "python_version <= '3.9'": False, "python_version > '3.12'": False, "python_version ~= '3.8'": True,
+            "python_version === '3.12'": True, "python_version == '3.*'": True, "python_version in '3.11, 3.12'": True, "python_version not in '2.7 3.0'": True, "'3.8' <= python_version": True, "'3.13' > python_version": True,
+            "python_full_version < '3.11.3'": False, "python_full_version >= '3.12.4'": True, "python_full_version <= '3.11.0a6'": False, "sys_platform == 'linux'": True, "sys_platform == \"win32\"": False, "sys_platform != 'darwin'": True, "'linux' in sys_platform": True,
+            "sys.platform == 'linux'": True, "platform_system == 'Windows'": False, "platform_system in 'Linux Darwin'": True, "os_name == 'nt'": False, "os.name == 'posix'": True, "platform_machine == 'x86_64'": True, "platform_machine not in 'arm64 aarch64'": True,
+            "implementation_name == 'cpython'": True, "platform_python_implementation != 'PyPy'": True, "python_implementation == 'CPython'": True, "extra == 'x'": False, "extra != 'x'": True, "extra in 'x y'": False,
+            "python_version >= '3.8' and sys_platform == 'win32' or os_name == 'posix'": True, "python_version >= '3.8' and (sys_platform == 'win32' or os_name == 'nt')": False, "(os_name == 'nt' or (python_version > '3' and (sys_platform == 'linux')))": True,
+            # A part that is not known counts only where the others do not settle it.
+            "platform_release == '5'": None, "platform_release == '5' or os_name == 'posix'": True, "platform_release == '5' and os_name == 'nt'": False, "platform_release == '5' and os_name == 'posix'": None,
+            **dict.fromkeys(["", "x", "python_version", "python_version >", "python_version = '3'", "python_version > 3", "(os_name == 'nt'", "os_name == 'nt')", "os_name == 'nt' and", "os_name == 'nt' os_name == 'nt'", "'a' == 'a'", "os_name == sys_platform", "sys_platform < 'x'",
+                "python_version >= 'x'", "python_version == '3.²*'", "python_version > '3,<9'", "python_full_version in '3.12.1'", "os_name == 'nt", "not os_name == 'nt'", "os_name not 'nt'", "é == 'x'", "and", "((((", ")", "(" * 400 + "os_name == 'nt'" + ")" * 400]),
+        }.items():  # fmt: skip
+            self.assertIs(dependencies._holds(dependencies._marker(marker), variables), expected, marker)
+        # The patch release of a file counts.
+        self.assertIs(dependencies._holds(dependencies._marker("python_full_version < '3.11.3'"), dependencies._Target("3.11", ".2", "").variables), True)
+
+    def test_markers_of_requirements(self):
+        packages = {"a": {"1": ["b; sys_platform == 'win32'", "c; python_version >= '3.8'", "d; platform_release > '5'", "e; what is this", "f<1; platform_release > '5'"]}, **{name: {"1": []} for name in "bcdef"}}
+        found = self.follow("a\nb==1; sys_platform == 'win32'\ng==1; sys_platform == 'win32'\n", {**packages, "g": {"1": ["h"]}})
+        self.assertEqual({name: c.get("resolved", {}).get("markerIgnored") for name, c in found.items()}, {"a": None, "b": None, "c": None, "d": True, "e": True, "f": None, "g": None})
+        self.assertEqual((found["b"]["relation"], found["f"]["version"], self.numbers["notApplicable"]), ("direct", "", 1))
+        # A version that the project pins for another environment is not taken.
+        found = self.follow("a==1\nb<1.5\nc==1; python_version < '3'\n", {"a": {"1": ["c"]}, "b": {"1": []}, "c": {"1": [], "2": []}})
+        self.assertEqual([(c["version"], c["relation"]) for c in self.components if c["name"] == "c"], [("2", "transitive"), ("1", "direct")])
+
+    def test_the_target_environment(self):
+        packages = {"a": {"1": ["old; python_version < '3.12'", "new; python_version >= '3.12'"]}, "old": {"1": []}, "new": {"1": []}}
+        manifest = "[project]\nrequires-python = '{}'\n"
+        for files, target, name in [
+            ({}, "3.13 on Linux, 64-bit (x86_64)|default: no version declared in the project's dependency files", "new"),
+            ({"pyproject.toml": manifest.format(">=3.9")}, "3.13 on Linux, 64-bit (x86_64)|default, which pyproject.toml allows", "new"),
+            ({"pyproject.toml": manifest.format(">=3.9,<3.12")}, "3.11 on Linux, 64-bit (x86_64)|the nearest to 3.13 that pyproject.toml allows", "old"),
+            ({"pyproject.toml": manifest.format(">=3.14")}, "3.14 on Linux, 64-bit (x86_64)|the nearest to 3.13 that pyproject.toml allows", "new"),
+            ({".python-version": "# x\n3.11.4\n3.12\n"}, "3.11.4 on Linux, 64-bit (x86_64)|from .python-version", "old"),
+            ({".python-version": "3.10\r\n", "pyproject.toml": manifest.format(">=3.11")}, "3.11 on Linux, 64-bit (x86_64)|the nearest to 3.10 that pyproject.toml allows", "old"),
+            ({".python-version": "pypy3.10\n", "pyproject.toml": manifest.format("nonsense")}, "3.13 on Linux, 64-bit (x86_64)|default: no version declared in the project's dependency files", "new"),
+        ]:
+            found = self.follow("a\n", packages, files)
+            environment, _, basis = f"CPython {target}".partition("|")
+            self.assertEqual((self.numbers["targets"], sorted(found)), ([{"environment": environment, "basis": basis}], ["a", name]), files)
+            self.assertEqual(found[name]["resolved"]["target"], environment)
+        # Each folder has its own.
+        _, _, components = self.resolve({"x/requirements.txt": "a\n", "x/.python-version": "3.11", "y/requirements.txt": "a\n"}, declared(packages))
+        self.assertEqual([(c["file"], c["name"]) for c in components], [("x/requirements.txt", "a"), ("x/requirements.txt", "old"), ("y/requirements.txt", "a"), ("y/requirements.txt", "new")])
+
+    def test_releases_that_are_not_chosen_at_depth(self):
+        packages = {"a": {"1": ["b", "c==1.0b2", "d==2", "e==1.0b1"]}, "b": {"1": [], "2": [], "3rc1": [], "4": []}, "c": {"0.9": [], "1.0b2": ["f"], "1.0b3": []}, "d": {"1": [], "2": []}, "e": {"1.0b1": [], "0.1": []}, "f": {"1": []}}
+        found = self.follow("a\n", packages, yanked={("b", "4"), ("d", "2"), ("e", "1.0b1")})
+        # A pre-release only where a requirement names it as the one version.
+        self.assertEqual({name: c["version"] for name, c in found.items()}, {"a": "1", "b": "2", "c": "1.0b2", "d": "", "e": "", "f": "1"})
+        packages = {"a": {"1": ["b==1.0b1", "c"]}, "c": {"1": ["b"]}, "d": {"1": ["b<1"]}, "b": {"0.5": [], "1.0b1": []}}
+        self.assertEqual(self.versions("a\n", packages)["b"], "1.0b1")
+        self.assertEqual(self.versions("a\nd\n", packages)["b"], "")
+        self.assertEqual(self.versions("a\n", {"a": {"1": ["b==1", "c"]}, "c": {"1": ["d"]}, "d": {"1": []}, "b": {"1": [], "2": []}}), {"a": "1", "b": "1", "c": "1", "d": "1"})
+        self.assertEqual(self.versions("a\n", {"a": {"1": ["b==1", "b==2"]}, "b": {"1": [], "2": []}}), {"a": "1", "b": ""})
+        self.assertEqual(self.versions("a\n", declared({"a": {"1": ["b==1"]}}) | {"b/1": pinned("b", "1", requires_python="<3")}), {"a": "1"})
+        self.assertIn("no matching release supports", self.reasons()[0])
+        # What cannot run on the version of Python is passed over.
+        answers = declared({"a": {"1": ["b"]}}) | {"b": project("b", "1", "2", releases={"1": [{"yanked": False}], "2": [{"yanked": False, "requires_python": ">=3.14"}]}), "b/1": pinned("b", "1")}
+        self.assertEqual(self.versions("a\n", answers)["b"], "1")
+
+    def test_a_version_that_a_file_pins_is_taken(self):
+        packages = {"a": {"1": ["b>=1"]}, "b": {"1": ["c"], "2": ["d"]}, "c": {"1": []}, "d": {"1": []}}
+        for files in [{"constraints.txt": "b==1\n"}, {"deploy/requirements-lock.txt": "# generated by x\nb==1\n"}, {"other/pdm.lock": '[[package]]\nname = "b"\nversion = "1"\n'}]:
+            found = self.follow("a\n", packages, files)
+            self.assertNotIn("d", found)
+            self.assertEqual([(c["version"], c["relation"], "resolved" in c) for c in self.components if c["name"] == "b" and c["file"] == "requirements.txt"], [("1", "transitive", False)], files)
+            self.assertEqual([n["name"] for n in found["c"]["path"]], ["a", "b", "c"])
+            self.assertNotIn("b", self.web.asked)
+        self.follow("a\n", packages, {"constraints.txt": "b==1\n", "constraints-x.txt": "b==2\n"})
+        self.assertEqual(self.reasons(), ["1 requirement(s) were not resolved, because files in the project have different exact versions of it (required by another package): b"])
+        self.assertEqual((self.web.asked, self.numbers["isComplete"]), (["a"], False))
+
+    def test_each_file_that_a_person_wrote_is_an_environment(self):
+        packages = {"a": {"1": ["b>=1"]}, "b": {"1": ["c"], "2": ["d"]}, "c": {"1": []}, "d": {"1": []}, "e": {"1": ["b<2"]}}
+        files = {"requirements-x.txt": "a\n", "requirements-y.txt": "-r requirements.txt\ne\n", "requirements-z.txt": "a\ne\n"}
+        self.follow("a\nb==2\n", packages, files)
+        listed = {}
+        for c in self.components:
+            listed.setdefault(c["file"], []).append(f"{c['name']} {c['version']} {c['relation']}{' conflict' if 'conflict' in c else ''}")
+        self.assertEqual(listed, {
+            "requirements.txt": ["a 1 direct", "d 1 transitive", "b 2 direct"],
+            # It has its own newest version of b, and not the one that only another file pins.
+            "requirements-x.txt": ["a 1 direct", "b 2 transitive", "d 1 transitive"],
+            # The packages of the file that it includes are listed there.
+            "requirements-y.txt": ["e 1 direct", "d 1 transitive"],
+            "requirements-z.txt": ["a 1 direct", "b 1 transitive", "c 1 transitive", "e 1 direct"],
+        } | {"requirements.txt": listed["requirements.txt"], "requirements-y.txt": listed["requirements-y.txt"]})  # fmt: skip
+        self.assertEqual(set(listed["requirements.txt"]), {"a 1 direct", "b 2 direct", "d 1 transitive"})
+        self.assertEqual(set(listed["requirements-y.txt"]), {"e 1 direct", "d 1 transitive"})
+        self.follow("a\n", packages, {"requirements-x.txt": "a==1\nb\n"})
+        self.assertEqual([c["relation"] for c in self.components if c["name"] == "a"], ["direct", "direct"])
+
+    def test_nothing_is_followed_when_a_lock_file_has_the_whole_set(self):
+        answers = declared({"a": {"1": ["b"], "2": ["b"]}, "b": {"1": []}})
+        manifest = "[project]\nname = 'app'\ndependencies = ['a==1']\n"
+        entry = toml_package("a", "1")
+        for files, asked in [
+            ({"poetry.lock": entry, "pyproject.toml": manifest}, ["a/1"]),
+            ({"uv.lock": entry, "requirements.txt": "a\n"}, ["a/1"]),
+            ({"pdm.lock": entry, "pyproject.toml": manifest}, ["a/1"]),
+            ({"Pipfile.lock": json.dumps({"default": {"a": {"version": "==1"}}}), "pyproject.toml": manifest}, ["a/1"]),
+            ({"requirements.txt": "# This file is autogenerated by pip-compile\na==1\n    # via app (pyproject.toml)\n", "pyproject.toml": manifest}, ["a/1"]),
+            ({"requirements.txt": "# exported by x\na==1\n"}, ["a/1"]),
+        ]:
+            result, web, components = self.resolve(files, answers)
+            self.assertEqual((web.asked, {c["name"] for c in components}, result["summary"].get("pythonResolution", {}).get("indirect", 0)), (asked, {"a"}, 0), files)
+            self.assertNotIn("Python dependencies", [s["path"] for s in result["skipped"]])
+
+    def test_a_file_with_only_exact_versions_is_judged_by_what_its_packages_need(self):
+        packages = {"a": {"1": ["b>=1", "w; sys_platform == 'win32'", "x; extra == 'x'"]}, "b": {"1": ["c"], "2": ["d"]}, "c": {"1": [], "2": []}, "x": {"1": ["y"]}, "y": {"1": []}}
+        # The one that has all of it stays as it is, also where a package is for another environment.
+        for text in ("a==1\nb==1\nc==1\n", "a[x]==1\nb==1\nc==1\nx==1\ny==1\n", "-r base.txt\na==1\n"):
+            found = self.follow(text, packages, {"base.txt": "b==1\nc==1\n"})
+            self.assertEqual(({c["relation"] for c in found.values()}, len(found), self.numbers, self.result["skipped"]), ({"unknown"}, text.count("==1"), None, []), text)
+            self.assertEqual(self.web.asked, sorted(f"{name}/1" for name in found) if "base" not in text else ["a/1"])
+        # In the others the missing ones are followed, constrained by the versions of the file.
+        found = self.follow("a==1\nb==1\n", packages)
+        self.assertEqual([(c["name"], c["version"], c["relation"], "resolved" in c) for c in self.components], [("a", "1", "direct", False), ("b", "1", "direct", False), ("c", "2", "transitive", True)])
+        self.assertEqual((found["a"]["relationBasis"], [n["name"] for n in found["c"]["path"]]), ("named in a requirements file that lacks packages which these need", ["b", "c"]))
+        self.assertEqual((self.numbers["named"], self.numbers["indirect"]), (2, 1))
+        # One that is only missing through an extra, and one that needs more in turn.
+        self.assertEqual(sorted(self.follow("a[x]==1\nb==1\nc==1\nx==1\n", packages)), ["a", "b", "c", "x", "y"])
+        self.assertEqual(self.versions("a==1\n", packages), {"a": "1", "b": "2"})
+        # Its versions are then those of its own environment only.
+        self.follow("a==1\nb==1\n", packages, {"requirements-x.txt": "b\nz\n"})
+        self.assertEqual([c["version"] for c in self.components if c["name"] == "b"], ["2", "1"])
+        # Without the metadata nothing shows which it is.
+        found = self.follow("a==1\nz==1\n", {"a": {"1": []}})
+        self.assertEqual(([c["relation"] for c in found.values()], self.numbers["isComplete"]), (["unknown"] * 2, False))
+        self.assertIn("what it needs is not known", self.reasons()[0])
+
+    def test_with_the_option_off_a_file_with_only_exact_versions_has_a_note(self):
+        note = {"path": "requirements.txt", "reason": "the dependency graph is not known: indirect packages were not looked up, and every requirement has an exact version, so nothing shows whether some are missing"}
+        for files, is_noted in [
+            ({"requirements.txt": "a==1\n"}, True), ({"requirements.txt": "a==1\nb\n"}, False), ({"requirements.txt": "# generated by x\na==1\n"}, False), ({"requirements.txt": "a==1 --hash=sha256:0\n"}, False),
+            ({"requirements.txt": ""}, False), ({"requirements.txt": "a==1\n", "uv.lock": toml_package("a", "1")}, False),
+        ]:  # fmt: skip
+            root = temp_repo(self, files)
+            for skipped in (scan_dependencies(root, fetch=Osv({}))["skipped"], sbom.build_sbom(root)["skipped"]):
+                self.assertEqual(note in skipped, is_noted, files)
+        # The history of a repository knows this note as one about a file that was read.
+        from openaunt.ui.trends import READ
+
+        self.assertTrue(READ.fullmatch(note["reason"]))
+        # With the option it is there when nothing may be asked.
+        result, web, _ = self.resolve({"requirements.txt": "a==1\n", "pip.conf": "x"})
+        self.assertEqual((web.requests, note in result["skipped"]), ([], True))
+
+    def test_nothing_is_asked_with_another_index(self):
+        for files in ({"pip.conf": "x"}, {"constraints.txt": "-i https://corp.example/simple\n"}):
+            self.assertEqual(sorted(self.follow("a\nb==1\n", {"a": {"1": ["b"]}, "b": {"1": ["c"]}}, files)), ["b"])
+            self.assertEqual((self.web.requests, self.numbers), ([], None))
+        # Nor for a name that is one of the project itself, or that it has from elsewhere.
+        files = {"x/pyproject.toml": "[project]\nname = 'mine'\ndependencies = []\n[tool.uv.sources]\nlocal = {path = 'x'}\n"}
+        self.assertEqual(self.versions("a\n", {"a": {"1": ["mine", "local>1"]}, "mine": {"1": []}, "local": {"1": []}}, files), {"a": "1"})
+        self.assertEqual((self.web.asked, len(self.reasons())), (["a"], 2))
+
+    def test_the_limits(self):
+        chain = {f"p{i}": {"1": [f"p{i + 1}"]} for i in range(20)}
+        found = self.follow("p0\n", chain)
+        self.assertEqual(len(found), 13)
+        self.assertEqual((len(found["p12"]["path"]), found["p12"]["pathMore"]), (12, 1))
+        self.assertEqual(self.reasons(), ["1 requirement(s) were not resolved, because the limit is 12 packages from one that the project names (required by another package): p13"])
+
+        wide = {"a": {"1": [f"p{i}" for i in range(30)]}, **{f"p{i}": {"1": []} for i in range(30)}}
+        several = {"a": {"1": [f"b[x{i}]" for i in range(9)]}, "b": {"1": [f"c{i}; extra == 'x{i}'" for i in range(9)]}, **{f"c{i}": {"1": []} for i in range(9)}}
+        for name, value, packages, count, reason in [
+            ("MAX_INDEX_PACKAGES", 11, wide, 11, "the limit is 600 packages in one scan (required by another package): p10, p11, p12, p13, p14 and 15 more"),
+            ("MAX_DECLARED", 4, wide, 5, "what it needs is not known, as the limit is 1000 requirements of one package, and it has 26 more: a 1"),
+            ("MAX_KEPT_DECLARED", 4, wide, 1, "what it needs is not known, as the limit is 100000 declared requirements in one scan: a 1"),
+            ("MAX_FOLLOW_STEPS", 5, wide, 5, "what it needs is not known, as the limit is 200000 steps in one scan: a 1"),
+            ("MAX_EXTRAS", 5, several, 6, "the limit is 100 extras of one package: b"),
+            ("INDEX_DEADLINE", 0, wide, 0, "the limit for all requests to the package index is 300 seconds: a"),
+        ]:
+            with self.subTest(name), mock.patch.object(dependencies, name, value):
+                self.assertEqual(len(self.follow("a\n", packages)), count)
+                self.assertTrue(any(said.endswith(f"because {reason}") for said in self.reasons()), self.reasons())
+                if count:
+                    self.assertFalse(self.numbers["isComplete"])
+                    self.assertIn("So the list of packages is incomplete.", [s for s in self.result["skipped"] if s["path"] == "Python dependencies"][0]["reason"])
+
+    def test_the_deadline_keeps_what_was_found(self):
+        seconds = 0.0
+        web = Index(declared({"a": {"1": ["b"]}, "b": {"1": ["c"]}, "c": {"1": []}}))
+
+        def slow(*args):
+            nonlocal seconds
+            seconds += 140
+            return web(*args)
+
+        with mock.patch.object(dependencies.time, "monotonic", lambda: seconds), mock.patch.object(dependencies, "LOCK_SECONDS", 10_000):
+            result = scan_dependencies(temp_repo(self, {"requirements.txt": "a\n"}), fetch=(osv := Osv({})), index=PackageIndex(slow))
+        self.assertEqual([name for _, name, _ in queried(osv)], ["a", "b"])
+        self.assertIn("300 seconds (required by another package): c", result["skipped"][0]["reason"])
+
+    def test_hostile_metadata(self):
+        names = ["../../x", "a/../b", "a?b", "a#b", "a%2fb", "a b", "a\\b", "\u0430", "\u212aelvin", "a\u0301", "_a", "a" * 215, "..", "", "\x00", "a\r\nHost: x", 7, None, ["b"], {"b": 1}, "b" * 1_000_000, "b" + " " * 100_000 + ">=1", "c[" * 100_000, "http://x.example/a", "file:///etc/passwd"]
+        urls = ["e @ https://user:hunter2@x.example/e.zip", "f@git+https://x.example/f; extra == 'dev'", "g @ file:///x ; os_name == 'nt'"]
+        found = self.follow("z\n", declared({"z": {"1": [*names, *urls, "good"]}, "good": {"1": []}}))
+        self.assertEqual((sorted(found), self.web.asked), (["good", "z"], ["good", "z"]))
+        self.assertNotIn("hunter2", json.dumps(self.result))
+        # Of the three with an address, two do not apply.
+        self.assertIn("it points at an address, a path or a version control system (required by another package): e", " ".join(self.reasons()))
+        self.assertEqual((self.numbers["notApplicable"], self.numbers["isComplete"]), (2, False))
+        for value in (7, "b", {"b": 1}, True):
+            self.assertEqual(sorted(self.follow("z\n", {"z": project("z", "1", info={"requires_dist": value})})), ["z"])
+            self.assertEqual(self.reasons(), ["1 requirement(s) were not resolved, because what it needs is not known, as the answer of the package index could not be used: z 1"])
+        found = self.follow("z\n", declared({"z": {"1": [f"p{i}>=1" for i in range(5000)]}}))
+        self.assertEqual(len(self.web.requests), 600)
+        self.assertIn("it has 4000 more", self.reasons()[0])
+        # An index that reads no metadata without a wheel.
+        for kinds, is_known in (["sdist"], False), (["sdist", "bdist_wheel"], True):
+            self.follow("z\n", {"z": project("z", "1", urls=[{"packagetype": kind} for kind in kinds])})
+            self.assertIs(self.numbers["isComplete"], is_known)
+
+    def test_specifiers_and_markers_take_a_limited_time(self):
+        texts = ["a" + ">=1," * 240, "a; " + "(" * 990, "a; " + "os_name == 'nt' or " * 50, "a;" + " " * 990, "a;" + "'" * 990, "a[" + "x," * 490 + "]", "a>=" + "1." * 490]
+        start = time.monotonic()
+        for text in texts * 200:
+            dependencies._need.__wrapped__(text).holds({}, [""])
+        for text in ("(" * 1_000_000, "os_name " * 300_000, "'x' == os_name and " * 100_000):
+            dependencies._marker(text)
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_a_large_graph_takes_a_limited_time(self):
+        count = 500
+        packages = {f"p{i}": {str(v): [f"p{(i * 7 + k * 13 + 1) % count}>={v % 3},<90; python_version >= '3.{k % 9}'" for k in range(60)] for v in (1, 2, 3)} for i in range(count)}
+        answers = declared(packages)
+        start = time.monotonic()
+        found = self.follow("p0\n", answers)
+        self.assertLess(time.monotonic() - start, 40)
+        self.assertEqual((len(found), len(self.web.requests), self.numbers["isComplete"]), (count, count, True))
+
+    def test_development_dependencies(self):
+        files = {"pyproject.toml": "[project]\ndependencies = ['a']\n[dependency-groups]\ndev = ['b']\n"}
+        packages = {"a": {"1": ["c"]}, "b": {"1": ["c", "d"]}, "c": {"1": []}, "d": {"1": []}}
+        _, _, components = self.resolve(files, declared(packages))
+        self.assertEqual({c["name"]: (c["dev"], c["line"]) for c in components}, {"a": (False, 2), "b": (True, 4), "c": (False, 2), "d": (True, 4)})
+
+    def test_with_the_option_off_nothing_is_asked(self):
+        """Recorded with the scanner of before there was anything to follow."""
+        root = temp_repo(self, {"requirements.txt": "a==1\nb\n", "pyproject.toml": "[project]\ndependencies = ['c']\n", ".python-version": "3.11\n"})
+        with mock.patch.object(PackageIndex, "_get", side_effect=AssertionError), mock.patch.object(dependencies, "_Walk", side_effect=AssertionError):
+            result, bom = scan_dependencies(root, fetch=Osv({})), sbom.build_sbom(root)
+        notes = [{"path": "requirements.txt", "reason": "1 requirement(s) not pinned with == were not checked"}, {"path": "Python dependencies", "reason": "their lock files record no licences, so these were not checked"}]
+        summary = {"vulnerablePackages": {"critical": 0, "high": 0, "medium": 0, "low": 0, "null": 0}, "packagesByRelation": {"direct": 1, "transitive": 0, "unknown": 0}, "vulnerablePackagesByRelation": {"direct": 0, "transitive": 0, "unknown": 0}}
+        self.assertEqual(json.dumps(result), json.dumps({"findings": [], "skipped": notes, "errors": [], "summary": summary}))
+        component = {"name": "a", "version": "1", "ecosystem": "PyPI", "purl": "pkg:pypi/a@1", "licence": None, "licenceClass": "unknown", "dev": False, "relation": "direct", "relationBasis": dependencies.BY_HAND, "direct": True, "source": "registry", "file": "requirements.txt", "line": 1, "vulnerabilities": []}
+        self.assertEqual(json.dumps(bom), json.dumps({"components": [component], "skipped": [notes[0], {"path": "OSV.dev", "reason": "offline, so known vulnerabilities were not looked up"}], "errors": []}))
 
 
 if __name__ == "__main__":

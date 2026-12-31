@@ -6,11 +6,11 @@ import unittest
 from unittest import mock
 from urllib.parse import urlencode
 
-from opencant.assessment import ADVICE
-from opencant.scanners.run import KINDS, identified
-from opencant.ui import inventory
-from opencant.ui.inventory import FACTORS, SEVERITY_POINTS, hot_level, is_hot, package_levels, priority, ranked
-from opencant.ui.store import iso_date, now_ms
+from openaunt.assessment import ADVICE
+from openaunt.scanners.run import KINDS, identified
+from openaunt.ui import inventory
+from openaunt.ui.inventory import FACTORS, SEVERITY_POINTS, hot_level, is_hot, package_levels, priority, ranked
+from openaunt.ui.store import iso_date, now_ms
 from test_ui_scans import ScanTestCase
 from test_ui_server import stored_run
 
@@ -344,7 +344,7 @@ class HotlistTest(HotlistTestCase):
         before = files()
         for target in ("hotlist", "hotlist?kind=sca&page=2", "overview?details=true", "repos?details=true"):
             self.assertEqual(d.raw("GET", f"/api/{target}").status, 401, target)
-            response = d.raw("GET", f"/api/{target}", {"X-OpenCAnt-Token": d.token})
+            response = d.raw("GET", f"/api/{target}", {"X-OpenAunt-Token": d.token})
             self.assertEqual(response.status, 200, target)
             self.assert_safe(response)
         self.assertEqual(files(), before)

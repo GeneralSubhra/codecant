@@ -6,11 +6,11 @@ from unittest import mock
 
 from test_gitdiff import temp_repo
 
-from opencant.scanners import docstrings
-from opencant.scanners.deadcode import scan_deadcode, unused_js, unused_python
-from opencant.scanners.docstrings import JsCode
+from openaunt.scanners import docstrings
+from openaunt.scanners.deadcode import scan_deadcode, unused_js, unused_python
+from openaunt.scanners.docstrings import JsCode
 
-RULES = {"OC-DEAD-001": "import", "OC-DEAD-002": "variable", "OC-DEAD-003": "private", "OC-DEAD-004": "unreachable"}
+RULES = {"OC-DEAD-001": "import", "OC-DEAD-002": "variable", "OC-DEAD-003": "private", "OC-DEAD-004": "unreachable", "OC-DEAD-005": "part"}
 
 
 def python(source):
@@ -110,6 +110,32 @@ class PythonTest(unittest.TestCase):
             self.assertEqual(python(f"def f():\n {body}\n"), [], body)
         self.assertEqual(python("a = 1\nclass C:\n    b = 1"), [])
 
+    def test_parts_of_an_unpacked_value(self):
+        for body, parts in [
+            ("a, b = c()\n return a", ["b"]),
+            ("[a, (b, *d)] = c()\n return b", ["a", "d"]),
+            ("a, b = c()\n a, b = c()\n return a", ["b"]),
+            ("x = a, b = c()\n return x, a", ["b"]),
+        ]:
+            self.assertEqual(python(f"def f():\n {body}\n"), [("part", name, 2) for name in parts], body)
+        for body in [
+            "a, _, _b, unused = c()\n return a",
+            "a, b = c()",
+            "a, b = c()\n def g(): return a, b",
+            "a, b = c()\n return lambda: a + b",
+            "a, b = c()\n del b\n return a",
+            "a, b = c()\n b += a",
+            "a, b = c()\n def g():\n  nonlocal b\n  b = 1\n return a",
+            "global b\n a, b = c()\n return a",
+            "a, b = c()\n print(a, locals())",
+            "a, d.b, e[0] = c()\n return a",
+            "for a, b in c: print(a)",
+            "return [a for a, b in c]",
+            "class C:\n  a, b = c()\n  d = a",
+        ]:
+            self.assertEqual(python(f"def f():\n {body}\n"), [], body)
+        self.assertEqual(python("a, b = c()\nprint(a)"), [])
+
     def test_unused_private_functions_and_classes(self):
         self.assertEqual(python("def _a(): pass\nclass _B: pass\nasync def _c(): pass"), [("private", "class _B", 2), ("private", "function _a", 1), ("private", "function _c", 3)])
         for source in ["def a(): pass", "def _a(): pass\n_a()", "@b\ndef _a(): pass", "def _a(): pass\nb = '_a'", "def __getattr__(a): pass", "class B:\n    def _a(self): pass", "def _a(): pass\nglobals()[b]()"]:
@@ -207,7 +233,9 @@ class ScanTest(unittest.TestCase):
     def test_a_finding(self):
         result = self.scan({"b.ts": "import a from 'a'", "a.py": "def f():\n    return\n    a()\n\nimport b\n"})
         self.assertEqual([(f["file"], f["line"], f["rule"], f["title"]) for f in result["findings"]], [("a.py", 3, "OC-DEAD-004", "Unreachable code"), ("a.py", 5, "OC-DEAD-001", "Unused import b"), ("b.ts", 1, "OC-DEAD-001", "Unused import a")])
-        self.assertEqual(set(result["findings"][0]), {"file", "line", "severity", "category", "title", "body", "rule"})
+        self.assertEqual(set(result["findings"][0]), {"file", "line", "severity", "category", "title", "body", "rule", "confidence"})
+        self.assertEqual([f["confidence"] for f in result["findings"]], ["certain", "likely", "likely"])
+        self.assertTrue(result["findings"][0]["body"].endswith("so it never runs. Confidence: certain."))
         self.assertEqual((result["findings"][0]["severity"], result["findings"][0]["category"]), ("minor", "quality"))
         self.assertEqual((result["skipped"], result["errors"]), ([], []))
 
@@ -244,7 +272,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(self.scan({"tests/a.py": "import b", "conftest.py": "import b", "a.test.ts": "import b from 'b'"}), {"findings": [], "skipped": [], "errors": []})
 
     def test_the_ignore_marker(self):
-        self.assertEqual(self.found({"a.py": "import b  # opencant:ignore\nimport c", "a.js": "import b from 'b' // opencant:ignore"}), [("a.py", 2, "Unused import c")])
+        self.assertEqual(self.found({"a.py": "import b  # openaunt:ignore\nimport c", "a.js": "import b from 'b' // openaunt:ignore"}), [("a.py", 2, "Unused import c")])
 
     def test_files_that_are_skipped(self):
         result = self.scan({"a.py": "def", "b.js": "}", "c.py": "a = (\n" + "-\n" * 100_000 + "1)", "vendor/d.py": "import a", "e.py": "\0"})
@@ -258,6 +286,7 @@ class ScanTest(unittest.TestCase):
             "import a\n" * 110_000,
             nested + "".join("    " * 95 + f"a{i} = 1\n" for i in range(2400)),
             "def f():\n" + "".join(f" a{i}=1\n" for i in range(80_000)),
+            "def f():\n" + "".join(f" a,b{i}=c\n" for i in range(60_000)) + " a\n",
             "x = '" + "a" * 1_000_000 + "'",
             "x = '" + "a." * 500_000 + "'",
             "# type:" * 140_000,
@@ -302,7 +331,7 @@ class ScanTest(unittest.TestCase):
             self.assertEqual(unused_python("a = 1\n" * 1000), ("too much work to scan", None))
         self.assertEqual([f["file"] for f in result["findings"]], ["b.ts", "c.py"])
         self.assertEqual(result["skipped"], [{"path": "a.ts", "reason": "too much work to scan"}, {"path": "d.txt", "reason": "too much work to scan for private names"}])
-        with mock.patch("opencant.scanners.deadcode.unused_js", side_effect=[MemoryError, [("OC-DEAD-001", "b", 1)]]):
+        with mock.patch("openaunt.scanners.deadcode.unused_js", side_effect=[MemoryError, [("OC-DEAD-001", "b", 1)]]):
             result = self.scan({"a.ts": "a", "b.ts": "b"})
         self.assertEqual(([f["file"] for f in result["findings"]], result["skipped"]), (["b.ts"], [{"path": "a.ts", "reason": "needs too much memory to scan"}]))
 
@@ -311,7 +340,7 @@ class ScanTest(unittest.TestCase):
         result = self.scan({"a.py": text, "b.ts": "".join(f"import a{i} from 'a'\n" for i in range(60))})
         self.assertEqual([len([f for f in result["findings"] if f["file"] == name]) for name in ("a.py", "b.ts")], [50, 50])
         self.assertEqual([s["path"] for s in result["skipped"]], ["a.py", "b.ts"])
-        with mock.patch("opencant.scanners.sast.MAX_FINDINGS", 70):
+        with mock.patch("openaunt.scanners.sast.MAX_FINDINGS", 70):
             self.assertEqual(len(self.scan({f"{i}.py": text for i in range(3)})["findings"]), 70)
 
     def test_random_input_never_raises(self):

@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-from opencant.gitdiff import collect_changes, git
-from opencant.ui.repo import metrics
+from openaunt.gitdiff import collect_changes, git
+from openaunt.ui.repo import metrics
 from test_gitdiff import junction, write
 from test_ui_server import SECRET, UiTestCase, stored_run
 
@@ -154,7 +154,7 @@ class RepositoryTest(UiTestCase):
 
     def test_network_and_device_paths_are_refused_before_anything_touches_them(self):
         d = self.dashboard()
-        with watched() as touched, mock.patch("opencant.ui.repo.git") as ran:
+        with watched() as touched, mock.patch("openaunt.ui.repo.git") as ran:
             for bad in ["\\\\host.invalid\\share\\x", "//host.invalid/share/x", "/\\host.invalid/x", "\\\\.\\C:\\", "\\\\?\\C:\\x"]:
                 status, answer = d.api("POST", "/repos", {"path": bad})
                 self.assertEqual(status, 400, bad)
@@ -167,7 +167,7 @@ class RepositoryTest(UiTestCase):
         later, root = self.temp_repo(), self.temp_repo()
         registered = d.add(later)
         for directory in [root, later]:
-            git(directory, "config", "core.worktree", "//opencant-test.invalid/share/x")
+            git(directory, "config", "core.worktree", "//openaunt-test.invalid/share/x")
         status, answer = d.api("POST", "/repos", {"path": root})
         self.assertEqual(status, 400)
         self.assertIn("work tree is on a network path", answer["error"])
@@ -231,7 +231,7 @@ class GuidanceTest(UiTestCase):
         url = f"/repos/{d.add(root)['id']}/guidance"
         self.assertEqual(d.get(url), {"rules": NONE, "learnings": NONE})
         self.assertEqual(d.api("PUT", url, {"rules": "flag eval\r\n"}), (200, {"rules": {"text": "flag eval\r\n", "exists": True}, "learnings": NONE}))
-        self.assertEqual(Path(root, ".opencant/rules.md").read_bytes(), b"flag eval\r\n")
+        self.assertEqual(Path(root, ".openaunt/rules.md").read_bytes(), b"flag eval\r\n")
 
         # Two bytes each, so the cap counts bytes and not characters. Nothing is written when one of the two is refused.
         self.assertEqual(d.api("PUT", url, {"learnings": "ok", "rules": "é" * (16 * 1024) + "x"})[0], 413)
@@ -241,7 +241,7 @@ class GuidanceTest(UiTestCase):
             self.assertEqual(d.api("PUT", url, bad)[0], 400)
 
         self.assertEqual(d.api("PUT", url, {"rules": "", "learnings": ""})[1]["rules"], NONE)
-        self.assertEqual(os.listdir(os.path.join(root, ".opencant")), [])
+        self.assertEqual(os.listdir(os.path.join(root, ".openaunt")), [])
 
     def test_guidance_is_not_written_through_a_link_over_a_directory_or_to_an_ignored_file(self):
         d = self.dashboard()
@@ -249,7 +249,7 @@ class GuidanceTest(UiTestCase):
         url = f"/repos/{d.add(root)['id']}/guidance"
         outside = self.temp_dir()
         write(outside, {"rules.md": "outside\n"})
-        directory = os.path.join(root, ".opencant")
+        directory = os.path.join(root, ".openaunt")
         rules = os.path.join(directory, "rules.md")
 
         def refused(*bodies):
@@ -268,7 +268,7 @@ class GuidanceTest(UiTestCase):
         os.rmdir(rules)
         os.rmdir(directory)
 
-        write(root, {".gitignore": ".opencant/\n"})
+        write(root, {".gitignore": ".openaunt/\n"})
         refused({"rules": "x"})
         self.assertFalse(os.path.exists(directory))
         os.remove(os.path.join(root, ".gitignore"))
@@ -283,14 +283,14 @@ class GuidanceTest(UiTestCase):
         root = self.temp_repo()
         url = f"/repos/{d.add(root)['id']}/guidance"
         for content in ["caf\u00e9\n".encode("latin-1"), "\ufeffrules".encode("utf-16-le"), "rules".encode("utf-16-le")]:
-            write(root, {".opencant/rules.md": content})
+            write(root, {".openaunt/rules.md": content})
             self.assertEqual(d.get(url)["rules"], {"text": None, "exists": True, "notUtf8": True})
             for rules in ["new", ""]:
                 status, answer = d.api("PUT", url, {"rules": rules, "learnings": "x"})
                 self.assertEqual(status, 409)
                 self.assertRegex(answer["error"], "not UTF-8.*untouched")
-            self.assertEqual(Path(root, ".opencant/rules.md").read_bytes(), content)
-            self.assertFalse(os.path.exists(os.path.join(root, ".opencant/learnings.md")))
+            self.assertEqual(Path(root, ".openaunt/rules.md").read_bytes(), content)
+            self.assertFalse(os.path.exists(os.path.join(root, ".openaunt/learnings.md")))
 
     def test_guidance_read_while_it_is_written_is_whole(self):
         d = self.dashboard()
@@ -308,7 +308,7 @@ class GuidanceTest(UiTestCase):
                 self.assertIn(answer["rules"]["text"], texts)
         # A run reads the file in a thread that does not know of the lock.
         done = threading.Event()
-        rules = os.path.join(root, ".opencant/rules.md")
+        rules = os.path.join(root, ".openaunt/rules.md")
 
         def hold():
             with open(rules, "rb"):
@@ -333,7 +333,7 @@ class GuidanceTest(UiTestCase):
                 gate.wait(20)
             return git(cwd, *args)
 
-        with mock.patch("opencant.ui.repo.git", slow_git), ThreadPoolExecutor(2) as executor:
+        with mock.patch("openaunt.ui.repo.git", slow_git), ThreadPoolExecutor(2) as executor:
             held = executor.submit(d.api, "PUT", f"/repos/{slow['id']}/guidance", {"rules": "x"})
             self.assertTrue(entered.wait(10))
             started = time.monotonic()

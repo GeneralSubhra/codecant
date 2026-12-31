@@ -2,8 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
-from opencant import cvss
-from opencant.cvss import base_score, parse_vector, rating
+from openaunt import cvss
+from openaunt.cvss import base_score, parse_vector, rating
 
 # Worked out from the formulas, in decimals and without the module. Each comment has
 # 1 - (1 - C)(1 - I)(1 - A), then the impact, which is 6.42 times that when the scope is unchanged and

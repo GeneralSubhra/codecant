@@ -11,9 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from opencant.cli import parse
-from opencant.gitdiff import git, real_path
-from opencant.ui.store import Store, repo_id
+from openaunt.cli import parse
+from openaunt.gitdiff import git, real_path
+from openaunt.ui.store import Store, repo_id
 from test_gitdiff import commit_all, temp_dir, temp_repo, write
 from test_review import REDACTED, SECRET, finding
 from test_tools import LEARNINGS, RULES
@@ -101,7 +101,7 @@ class CliTestCase(unittest.TestCase):
             write(directory, {"event.json": json.dumps({"pull_request": event})})
             full_env["GITHUB_EVENT_PATH"] = os.path.join(directory, "event.json")
         try:
-            result = subprocess.run([sys.executable, "-m", "opencant", *args], cwd=cwd, env={**full_env, **env}, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            result = subprocess.run([sys.executable, "-m", "openaunt", *args], cwd=cwd, env={**full_env, **env}, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         finally:
             server.shutdown()
             server.server_close()
@@ -140,27 +140,27 @@ class CliTest(CliTestCase):
         root = temp_repo(self, {"a.js": "one\n"})
         result = self.run_cli(root, ["--help"])
         self.assertEqual((result.exit, result.stderr), (0, ""))
-        self.assertRegex(result.stdout, r"\AUsage: opencant \[review\] \[options\]\n")
-        self.assertRegex(result.stdout, multiline(r"^       opencant ui \[--port <n>\]\n\nReview .*\nWith ui, start the local dashboard instead \(default port 4319, 0 picks a free one\)\.$"))
+        self.assertRegex(result.stdout, r"\AOpenAunt: Your coding aunt reviews your code and judges everything\.\n\nUsage: openaunt \[review\] \[options\]\n")
+        self.assertRegex(result.stdout, multiline(r"^       openaunt ui \[--port <n>\]\n\nReview .*\nWith ui, start the local dashboard instead \(default port 4319, 0 picks a free one\)\.$"))
         self.assertEqual(self.run_cli(root, ["ui", "--help"]).stdout, result.stdout)
         self.assertRegex(result.stdout, multiline("^  --full  .*\n.* 200 files and 1.5 MB "))
-        code = "import sys; sys.argv[1:] = ['--secrets-only']; from opencant.cli import main; code = main(); sys.exit(code or 'anthropic' in sys.modules)"
+        code = "import sys; sys.argv[1:] = ['--secrets-only']; from openaunt.cli import main; code = main(); sys.exit(code or 'anthropic' in sys.modules)"
         loaded = subprocess.run([sys.executable, "-c", code], cwd=root, env={**os.environ, "PYTHONPATH": str(PROJECT)}, capture_output=True)
         self.assertEqual(loaded.returncode, 0, loaded.stderr)
 
     def test_ui_serves_the_dashboard(self):
-        env = {**os.environ, "PYTHONPATH": str(PROJECT), "OPENCANT_HOME": temp_dir(self)}
-        server = subprocess.Popen([sys.executable, "-m", "opencant", "ui", "--port", "0"], cwd=temp_dir(self), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        env = {**os.environ, "PYTHONPATH": str(PROJECT), "OPENAUNT_HOME": temp_dir(self)}
+        server = subprocess.Popen([sys.executable, "-m", "openaunt", "ui", "--port", "0"], cwd=temp_dir(self), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 
         def stop():
             server.kill()
             server.communicate()
 
         self.addCleanup(stop)
-        address = re.fullmatch(r"OpenCAnt dashboard: (http://127\.0\.0\.1:\d+)/\S*?([0-9a-f]{32,})\n", server.stdout.readline().decode())
+        address = re.fullmatch(r"OpenAunt dashboard: (http://127\.0\.0\.1:\d+)/\S*?([0-9a-f]{32,})\n", server.stdout.readline().decode())
         self.assertIsNotNone(address)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        request = urllib.request.Request(f"{address[1]}/api/state", headers={"X-OpenCAnt-Token": address[2]})
+        request = urllib.request.Request(f"{address[1]}/api/state", headers={"X-OpenAunt-Token": address[2]})
         with opener.open(request, timeout=30) as response:
             self.assertEqual(response.status, 200)
 
@@ -206,7 +206,7 @@ class CliTest(CliTestCase):
         ]:
             result = self.run_cli(root, args)
             self.assertEqual((result.exit, result.stdout), (2, ""), args)
-            self.assertRegex(result.stderr, r"\Aopencant: .*\n\Z", args)
+            self.assertRegex(result.stderr, r"\Aopenaunt: .*\n\Z", args)
             self.assertIn(message, result.stderr)
 
     def test_a_dash_can_be_the_value_of_an_option(self):
@@ -230,7 +230,7 @@ class CliTest(CliTestCase):
             self.assertEqual(result.exit, 1, output)
             self.assertNotIn("DIFF-MARKER", output)
             self.assertNotIn(SECRET, output)
-            self.assertEqual(output.count("ANTHROPIC_LOG=debug: OpenCAnt does not log request bodies"), 1)
+            self.assertEqual(output.count("ANTHROPIC_LOG=debug: OpenAunt does not log request bodies"), 1)
             self.assertNotIn("HTTP Request", output)
         self.assertNotIn("ANTHROPIC_LOG", self.run_cli(root, []).stderr)
 
@@ -285,7 +285,7 @@ class CliTest(CliTestCase):
         result = self.run_cli(root, [])
         self.assertEqual(result.exit, 0)
         self.assertRegex(result.stdout, r"0 finding\(s\) in 1 file")
-        self.assertRegex(result.stderr, multiline(r"^skipped \.opencant/rules\.md: over 32 KB, not applied$"))
+        self.assertRegex(result.stderr, multiline(r"^skipped \.openaunt/rules\.md: over 32 KB, not applied$"))
 
 
 class CoverageTest(CliTestCase):
@@ -296,7 +296,7 @@ class CoverageTest(CliTestCase):
         self.report = os.path.join(self.home, "cov", "coverage.xml")
 
     def coverage(self, *args, cwd=None):
-        result = self.run_cli(cwd or self.root, ["coverage", *args], env={"OPENCANT_HOME": self.home})
+        result = self.run_cli(cwd or self.root, ["coverage", *args], env={"OPENAUNT_HOME": self.home})
         self.assertEqual(result.calls, [])
         return result
 
@@ -320,7 +320,7 @@ class CoverageTest(CliTestCase):
     def test_a_repository_that_is_not_registered_is_refused(self):
         result = self.coverage(self.report)
         self.assertEqual((result.exit, result.stdout), (2, ""))
-        self.assertRegex(result.stderr, r"\Aopencant: .* is not registered in the dashboard\. .*\n\Z")
+        self.assertRegex(result.stderr, r"\Aopenaunt: .* is not registered in the dashboard\. .*\n\Z")
         self.assertEqual(os.listdir(self.home), ["cov"])
 
     def test_rejects_usage_errors(self):
@@ -345,20 +345,20 @@ class CoverageTest(CliTestCase):
         ]:
             result = self.coverage(*args)
             self.assertEqual((result.exit, result.stdout), (2, ""), args)
-            self.assertRegex(result.stderr, r"\Aopencant: .*\n\Z", args)
+            self.assertRegex(result.stderr, r"\Aopenaunt: .*\n\Z", args)
             self.assertIn(message, result.stderr)
         self.assertEqual(Store(self.home).coverages(repo_id(self.root)), [])
 
     def test_help_is_that_of_the_program(self):
         result = self.coverage("--help")
         self.assertEqual((result.exit, result.stdout), (0, self.run_cli(self.root, ["--help"]).stdout))
-        self.assertIn("\n       opencant coverage <report-file> [--repo <path>] [--commit <id>] [--branch <name>]\n", result.stdout)
+        self.assertIn("\n       openaunt coverage <report-file> [--repo <path>] [--commit <id>] [--branch <name>]\n", result.stdout)
 
 
 class StreamsTest(CliTestCase):
     """When nobody reads the output, the exit code still follows the findings, as in Node."""
 
-    def run_with(self, cwd, args, *, code=("-m", "opencant"), env={}, **streams):
+    def run_with(self, cwd, args, *, code=("-m", "openaunt"), env={}, **streams):
         """Run the CLI. The streams named in `streams` are pipes whose reader is gone."""
         pipes = {}
         for name in streams:
@@ -393,7 +393,7 @@ class StreamsTest(CliTestCase):
         self.assertEqual(self.run_with(self.repo(), ["--bogus"], stderr=True), (2, "", ""))
 
     def test_streams_closed_from_the_start(self):
-        start = "import sys; {} = None; from opencant.cli import main; sys.exit(main())"
+        start = "import sys; {} = None; from openaunt.cli import main; sys.exit(main())"
         root = self.repo(SECRET)
         self.assertEqual(self.run_with(root, ["--secrets-only"], code=["-c", start.format("sys.stdout")]), (1, "", "Secrets scan only: the model did not review these changes.\n"))
         exit, out, err = self.run_with(root, ["--secrets-only"], code=["-c", start.format("sys.stderr")])
@@ -408,12 +408,12 @@ class FullTest(CliTestCase):
         findings = [finding("a.js", "critical"), finding("a.js", category="security")]
         human = self.run_cli(root, ["--full", "--exclude", "b.js"], findings=findings)
         self.assertEqual(human.exit, 1)
-        self.assertRegex(human.stderr, r"\AFull review: 1 file\(s\), 1\.5 KB, to send to the Claude API; 2 file\(s\) skipped\nReviewing a\.js\n")
+        self.assertRegex(human.stderr, r"\AFull review: 1 file\(s\), 1\.5 KB, to send to Claude \(Anthropic\) at 127\.0\.0\.1:\d+, model claude-sonnet-5-6; 2 file\(s\) skipped\nReviewing a\.js\n")
         self.assertRegex(human.stdout, multiline(r"^2 finding\(s\) in 1 file\(s\)\.$"))
         as_json = self.run_cli(root, ["--full", "--json", "--security-only", "--sarif", "out.sarif", "--fail-on", "major"], findings=findings)
         self.assertEqual(as_json.exit, 1)
         self.assertEqual(json.loads(as_json.stdout), {"findings": [findings[1]], "skipped": [{"path": "yarn.lock", "reason": "generated"}], "errors": []})
-        self.assertEqual([r["ruleId"] for r in read_sarif(root)["results"]], ["opencant/security"])
+        self.assertEqual([r["ruleId"] for r in read_sarif(root)["results"]], ["openaunt/security"])
         self.assertRegex(self.run_cli(root, ["--full", "--exclude", "**"]).stdout, multiline(r"^No reviewable files\.$"))
         self.assertNotIn("Full review", self.run_cli(root, []).stderr)
 
@@ -422,7 +422,7 @@ class FullTest(CliTestCase):
         for args in [["--staged"], ["--base", "base"], ["--github"]]:
             result = self.run_cli(root, ["--full", *args], event=event, show_system=True)
             self.assertEqual((result.exit, result.stdout, result.calls), (2, "", []))
-            self.assertEqual(result.stderr, f"opencant: --full and {args[0]} cannot be used together\n")
+            self.assertEqual(result.stderr, f"openaunt: --full and {args[0]} cannot be used together\n")
 
     def test_with_secrets_only_scans_every_tracked_file_from_any_directory_without_the_model(self):
         root = temp_repo(self, {"old.js": f"one\n{SECRET}\n", "sub/a.js": "one\n"})
@@ -466,7 +466,7 @@ class GithubModeTest(CliTestCase):
         for token in ["sekret-token\nx", "sekret-token\x07x", "sekret-token…x"]:
             result = self.run_cli(root, GITHUB_ARGS, event=event, show_system=True, env={"GITHUB_TOKEN": token})
             self.assertEqual((result.exit, result.calls), (2, []))
-            self.assertIn("opencant: GITHUB_TOKEN contains a line break", result.stdout)
+            self.assertIn("openaunt: GITHUB_TOKEN contains a line break", result.stdout)
             self.assertNotIn("sekret", result.stdout)
 
     def test_reviews_the_pull_request_and_posts_with_runner_commands_stopped(self):
@@ -491,7 +491,7 @@ class GithubModeTest(CliTestCase):
         refused = self.run_cli(root, GITHUB_ARGS, event=event, findings=[finding("a.js")], github_status=403)
         self.assertEqual(refused.exit, 2)
         _, inside, after = self.after_stopped(refused)
-        self.assertRegex(inside[-1], r"\Aopencant: GitHub API 403 on POST")
+        self.assertRegex(inside[-1], r"\Aopenaunt: GitHub API 403 on POST")
         self.assertEqual(after, [])
 
         # The first batch is still running when the second one's 401 ends the review.
@@ -566,7 +566,7 @@ class GithubModeTest(CliTestCase):
         system, stdout = self.run_for_system(root, ["--base", base, "--github"])
         self.assertIn("BASE-RULES", system)
         self.assertNotIn("HEAD-RULES", system)
-        self.assertRegex(stdout, multiline(r"^Reviewing \.opencant/rules\.md, a\.js$"))
+        self.assertRegex(stdout, multiline(r"^Reviewing \.openaunt/rules\.md, a\.js$"))
 
     def test_tells_the_pull_request_summary_that_the_review_was_security_only(self):
         root, event = self.pull_request()
@@ -633,7 +633,7 @@ class SecretsTest(CliTestCase):
         root, event = self.pull_request()
         result = self.run_cli(root, [*GITHUB_ARGS, "--secrets-only"], event=event)
         self.assertEqual((result.exit, result.stdout, result.calls), (2, "", []))
-        self.assertRegex(result.stderr, r"\Aopencant: .*--secrets-only and --github.*\n\Z")
+        self.assertRegex(result.stderr, r"\Aopenaunt: .*--secrets-only and --github.*\n\Z")
 
 
 def read_sarif(root):
@@ -657,7 +657,7 @@ class SarifTest(CliTestCase):
         result = self.run_cli(root, [*args, "--security-only", "--sarif", "out.sarif"], findings=findings)
         self.assertEqual(result.exit, 0)
         self.assertEqual(json.loads(result.stdout)["findings"], [findings[1]])
-        self.assertEqual([r["ruleId"] for r in self.read(root)["results"]], ["opencant/security"])
+        self.assertEqual([r["ruleId"] for r in self.read(root)["results"]], ["openaunt/security"])
 
     def test_keeps_secrets_out_of_the_file_and_writes_it_when_posting_fails(self):
         root, _ = self.pull_request()
@@ -677,7 +677,7 @@ class SarifTest(CliTestCase):
         write(root, {"a.js": f"one\n{SECRET}\n"})
         self.assertEqual(self.run_cli(root, ["--secrets-only", "--sarif", "out.sarif"]).exit, 1)
         [result] = self.read(root)["results"]
-        self.assertEqual((result["ruleId"], result["level"]), ("opencant/security", "error"))
+        self.assertEqual((result["ruleId"], result["level"]), ("openaunt/security", "error"))
         self.assertEqual(result["locations"][0]["physicalLocation"]["region"]["startLine"], 2)
         self.assertIn(REDACTED, result["message"]["text"])
         self.assertNotIn(SECRET, json.dumps(result))
@@ -705,7 +705,7 @@ class SarifTest(CliTestCase):
         result = self.run_cli(root, [*GITHUB_ARGS, "--sarif", "missing/out.sarif"], event=event, findings=[finding("a.js", "critical")])
         self.assertEqual(result.exit, 2)
         self.assertRegex(result.stdout, multiline(r"^a\.js:1  CRITICAL  bug  bug$"))
-        self.assertRegex(result.stdout, multiline("^opencant: cannot write the SARIF file: ENOENT"))
+        self.assertRegex(result.stdout, multiline("^openaunt: cannot write the SARIF file: ENOENT"))
         self.assertEqual(len(posts(result)), 2)
 
     def test_rejects_sarif_without_a_path_and_writes_no_file_when_it_cannot_run(self):
@@ -713,7 +713,7 @@ class SarifTest(CliTestCase):
         for args in [["--sarif"], ["--sarif", ""], ["--sarif="], ["--sarif", "out.sarif", "--effort", "x"]]:
             result = self.run_cli(root, args)
             self.assertEqual((result.exit, result.stdout), (2, ""), args)
-            self.assertRegex(result.stderr, r"\Aopencant: --effort" if len(args) > 2 else r"\Aopencant: .*--sarif.*\n\Z")
+            self.assertRegex(result.stderr, r"\Aopenaunt: --effort" if len(args) > 2 else r"\Aopenaunt: .*--sarif.*\n\Z")
         self.assertFalse(Path(root, "out.sarif").exists())
 
 

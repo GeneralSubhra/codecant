@@ -1,6 +1,10 @@
-# OpenCAnt
+<img src="docs/assets/openaunt.jpg" alt="OpenAunt" width="400">
 
-OpenCAnt is an open-source code review and code security tool that runs on your machine or in your CI. It reviews git changes, or a whole repository, with a Claude model through the Claude API, using your own key, and it has scanners that need no key. It does not modify your code.
+# OpenAunt
+
+*Your coding aunt reviews your code and judges everything.*
+
+OpenAunt is an open-source code review and code security tool that runs on your machine or in your CI. It reviews git changes, or a whole repository, with a Claude model through the Claude API, using your own key, and it has scanners that need no key. It does not modify your code.
 
 The tool is written in Python. The earlier Node implementation in `src/` is being retired.
 
@@ -12,7 +16,7 @@ Requires Python 3.11 or newer and git. In a clone of this repository:
 python -m pip install .       # or: pipx install .
 ```
 
-This puts `opencant` on your PATH. `python -m opencant` does the same. The only dependency is the `anthropic` package, which pip installs together with what that package needs.
+This puts `openaunt` on your PATH. `python -m openaunt` does the same. The only dependency is the `anthropic` package, which pip installs together with what that package needs.
 
 The parts that use the model need a sign-in to the Claude API:
 
@@ -29,18 +33,18 @@ There are three ways to use it. An extension for Visual Studio Code, not yet run
 In a git repository:
 
 ```sh
-opencant --secrets-only                      # look for secrets in your uncommitted changes, without a key
-opencant                                     # review your uncommitted changes with the model
+openaunt --secrets-only                      # look for secrets in your uncommitted changes, without a key
+openaunt                                     # review your uncommitted changes with the model
 ```
 
 The other commands and options are under [The command line](#the-command-line).
 
 ### As a GitHub Action
 
-Add your Anthropic API key to the repository as a secret named `ANTHROPIC_API_KEY`, then add this workflow, for example as `.github/workflows/opencant.yml`. Replace each `<commit SHA>`: a tag or a branch can be moved to other code later, a commit cannot.
+Add your Anthropic API key to the repository as a secret named `ANTHROPIC_API_KEY`, then add this workflow, for example as `.github/workflows/openaunt.yml`. Replace each `<commit SHA>`: a tag or a branch can be moved to other code later, a commit cannot.
 
 ```yaml
-name: OpenCAnt
+name: OpenAunt
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -48,7 +52,7 @@ permissions:
   contents: read
   pull-requests: write
 concurrency:
-  group: opencant-${{ github.event.pull_request.number }}
+  group: openaunt-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
   review:
@@ -60,8 +64,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      # The SHA: git ls-remote https://github.com/GeneralSubhra/codecant main
-      - uses: GeneralSubhra/codecant@<commit SHA>
+      # The SHA: git ls-remote https://github.com/GeneralSubhra/openaunt main
+      - uses: GeneralSubhra/openaunt@<commit SHA>
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -71,65 +75,65 @@ The tag `v1` is the earlier Node implementation. In the commit you choose, `acti
 ### As a local dashboard
 
 ```sh
-opencant ui                   # port 4319; another one with --port <n>, any free one with --port 0
+openaunt ui                   # port 4319; another one with --port <n>, any free one with --port 0
 ```
 
 This starts a server on your computer and prints an address like `http://127.0.0.1:4319/#token=...`. Open it in a browser. The part after `#` is the key to the dashboard and is new on every start, so do not share it. Add a folder under Repositories, open it and choose "Start new scan".
 
 Signing in to GitHub is optional. It lists your GitHub repositories, so that you can scan them and review their pull requests. The dashboard only reads from GitHub. "Continue with local folders only" goes on without it.
 
-The data is stored in `%APPDATA%\opencant` on Windows and in `$XDG_CONFIG_HOME/opencant` or `~/.config/opencant` elsewhere. Set `OPENCANT_HOME` to use another directory. The pages are described under [The dashboard](#the-dashboard).
+The data is stored in `%APPDATA%\openaunt` on Windows and in `$XDG_CONFIG_HOME/openaunt` or `~/.config/openaunt` elsewhere. Set `OPENAUNT_HOME` to use another directory. The pages are described under [The dashboard](#the-dashboard).
 
 ## What it checks
 
 - **AI review** (command line, Action, dashboard). The model reads changes or whole files, looks for bugs and for security, performance and quality problems, and checks each finding a second time. It is a model's reading of the code within the [limits](#limits) on files and size: it can miss things and be wrong.
-- **Secrets** (command line, Action, dashboard). Finds twelve kinds of keys and tokens by their form, without the model. It does not look for passwords in general and does not search the git history. See [Secrets](#secrets).
+- **Secrets** (command line, Action, dashboard). Finds thirteen kinds of keys and tokens by their form, without the model. It does not look for passwords in general and does not search the git history. See [Secrets](#secrets).
 - **Static analysis** (dashboard). About 30 rules for risky code in Python, JavaScript and TypeScript, such as commands and SQL built from variables, unsafe deserialisation and certificate checks that are turned off. Each rule looks for a pattern within one file and does not follow data from file to file, so many findings are debatable.
 - **Infrastructure files** (dashboard). Rules for Dockerfiles, Compose files, Kubernetes manifests, Terraform files and GitHub Actions workflows, such as privileged containers and ports open to the internet. It reads the files only. It does not connect to a cloud account or a cluster.
 - **Dependencies and licences** (dashboard). Looks up the packages in `package-lock.json`, `poetry.lock`, `uv.lock`, `Pipfile.lock` and `requirements*.txt` (exact versions only) at OSV.dev for known vulnerabilities and malicious packages. Other lock files are not read. It rates each vulnerable package, and shows what brings it in where the lock file records that, see [Full scan](#full-scan). It lists copyleft and unknown licences, but only from `package-lock.json`, because the Python files record none. With "Resolve unpinned Python requirements", off by default, it also covers Python requirements without an exact version, as their newest matching release of the day of the scan, and reads the licences of Python packages, unless a file in the repository names another package index.
 - **Cryptography** (dashboard). An inventory of the algorithms, protocols, certificates and keys in Python, JavaScript and TypeScript code and in key files, rated by what to fix now and what to migrate later because of quantum computers. It knows common libraries only.
 - **SBOM and CBOM** (dashboard). Exports the packages of a repository as CycloneDX 1.5 and its cryptography as CycloneDX 1.6. They hold what the two scanners above found, no more.
-- **Antipatterns** (dashboard). 30 fixed rules for bad practices, half for Python and half for JavaScript and TypeScript, such as a bare `except`, a mutable default argument or an empty `catch` block. They are about quality, not security. Test files and `migrations/` folders are left out. An `opencant: ignore` comment that names rule ids silences only those rules, an unknown id silences nothing and is listed among the skipped items, and `console.log` is reported only in browser code.
-- **Complexity, duplicates, dead code, documentation** (dashboard). Long or heavily branching functions, unused code and public functions without documentation in Python, JavaScript and TypeScript, and repeated blocks of 30 lines or more in these and some other languages. Dead code can be a false match where names are used dynamically.
+- **Antipatterns** (dashboard). 30 fixed rules for bad practices, half for Python and half for JavaScript and TypeScript, such as a bare `except`, a mutable default argument or an empty `catch` block. They are about quality, not security. Test files and `migrations/` folders are left out. An `openaunt: ignore` comment that names rule ids silences only those rules, an unknown id silences nothing and is listed among the skipped items, and `console.log` is reported only in browser code.
+- **Complexity, duplicates, dead code, documentation** (dashboard). In Python, JavaScript and TypeScript: functions with a cognitive complexity over 15, and separately those of more than 150 lines; unused code; and missing documentation, that is on Python functions, methods and classes of 8 lines or more, private and nested ones included, and on named JavaScript functions of 12 lines or more and exported classes. In these, HTML, YAML, CSS and some other languages: repeated blocks of 10 lines or more, with their lines counted once for each block and over all copies. All four leave out test files. Dead code can be a false match where names are used dynamically.
 - **Coverage and quality gates** (dashboard). Reads the coverage report of your test tool, and passes or fails each full scan by conditions that you set. It does not run your tests, and a failed gate blocks nothing outside the dashboard.
 - **AI security audit** (dashboard, "Pentest"). The model maps where input enters the application, traces attack paths from there and tries to refute each candidate. It only reads source code: nothing is run or attacked. It stops at a limit that you set, from 40 to 150 requests and 100 by default. An audit that did not get to everything is marked as partial. It can miss things and be wrong.
 - **Passive web checks** (dashboard, "DAST"). At most six plain requests to a site whose ownership you have verified. They check TLS, headers, cookies, the front page and `security.txt`. They do not crawl or sign in, and never test whether a weakness can be exploited.
-- **Domain discovery** (command line, `opencant recon`; dashboard, "DAST"). Lists the public hosts of a domain, its DNS records, email authentication, providers and technologies, with the passive web check for up to 15 hosts. The dashboard requires a DNS record at the domain, see [DAST](#dast). The command requires only `--authorized`, your statement that you own the domain or may assess it, which is not verified.
+- **Domain discovery** (command line, `openaunt recon`; dashboard, "DAST"). Lists the public hosts of a domain, its DNS records, email authentication, providers and technologies, with the passive web check for up to 15 hosts. The dashboard requires a DNS record at the domain, see [DAST](#dast). The command requires only `--authorized`, your statement that you own the domain or may assess it, which is not verified.
 - **Assessment reports** (dashboard). Combine the newest audits, scans and web checks, and a discovery if you choose one, in one report, with CWE and OWASP categories, a grade and the history of each finding. See [Assessment reports](#assessment-reports). The table for SOC 2 and ISO/IEC 27001 is indicative: it is made from the classes of the findings, tests no control and is not an audit opinion.
 - **AI triage** (dashboard). The model labels the findings of static analysis, infrastructure files and dead code in the newest scan as real, a likely false positive or uncertain, and gives a reason. The label is only advice, see [AI triage](#ai-triage).
 
-The scanners also run without the dashboard as `python -m opencant.scanners <path>`. That command is temporary. By default it sends the names and versions of packages to OSV.dev; `--offline` turns that off.
+The scanners also run without the dashboard as `python -m openaunt.scanners <path>`. That command is temporary. By default it sends the names and versions of packages to OSV.dev; `--offline` turns that off.
 
-A line with `opencant:ignore` is left out of the findings of static analysis, infrastructure files, cryptography, dead code and documentation, and a repeated block if its first line has it. For antipatterns the marker has to be in a comment, on the line itself or alone on the line before, and rule ids after it, such as `opencant:ignore OC-AP-PY-001`, limit it to these rules.
+A line with `openaunt:ignore` is left out of the findings of static analysis, infrastructure files, cryptography, dead code and documentation, and a repeated block if its first line has it. For antipatterns the marker has to be in a comment, on the line itself or alone on the line before, and rule ids after it, such as `openaunt:ignore OC-AP-PY-001`, limit it to these rules.
 
 ## What leaves your machine
 
 Nothing, until you use one of these:
 
-- **AI features**, to the Claude API. A review sends the diff, or in a full review the content of the reviewed files, the rules and learnings files, and any repository file the model chooses to read. An audit sends the repository files that the model reads. Triage sends the rule, title, severity, file and line of the findings, and up to 30 lines of code before and after each one. Conversation state is not kept on the server between turns.
+- **AI features**, to the provider of the model, which is the Claude API unless you [chose another one](#choosing-the-ai-model). A review sends the diff, or in a full review the content of the reviewed files, the rules and learnings files, and any repository file the model chooses to read. An audit sends the repository files that the model reads. Triage sends the rule, title, severity, file and line of the findings, and up to 30 lines of code before and after each one. Conversation state is not kept on the server between turns.
 - **The dependency check**, to OSV.dev: the names and versions of the packages in the lock files, except those that the lock file says are not from the public npm registry or PyPI. It is a switch in the dashboard, on by default.
-- **Resolving Python requirements**, to pypi.org, the public Python package index: the names of the Python packages of the project, and the versions of the pinned ones, one request per name or pinned version. It is the switch "Resolve unpinned Python requirements" in the dashboard, off by default. Nothing is sent when a requirements file, a pip or uv configuration file, `pyproject.toml` or a lock file in the repository names another package index. An index that is set only elsewhere, such as in a Dockerfile, a CI configuration, `setup.cfg` or your own pip settings, is not seen. **Do not switch it on for a project that gets private packages that way: their names would go to the public index.**
+- **Resolving Python requirements**, to pypi.org, the public Python package index: the names and versions of the Python packages of the project and of all that these need in turn, one request per name and at most one per version. It is the switch "Resolve unpinned Python requirements" in the dashboard, off by default. Nothing is sent when a requirements file, a pip or uv configuration file, `pyproject.toml` or a lock file in the repository names another package index. An index that is set only elsewhere, such as in a Dockerfile, a CI configuration, `setup.cfg` or your own pip settings, is not seen. **Do not switch it on for a project that gets private packages that way: their names would go to the public index.**
 - **GitHub**, from the dashboard when you sign in or open a GitHub repository, and from the Action, which posts its comments there. Your browser sends GitHub the text of a [pre-filled issue](#full-scan) when you continue to its page.
 - **Web checks**, to the site you check. **Verifying its ownership** asks Cloudflare's DNS-over-HTTPS service for the host name and the domains above it, and the site for one file.
-- **Domain discovery**, in the dashboard and with `opencant recon`, to two public services: crt.sh gets the domain, and Cloudflare's DNS-over-HTTPS service gets the domain, the host names found and a few standard names under the domain, such as `www` and those of mail records. Up to 15 hosts of the domain get the requests of the web check.
+- **Domain discovery**, in the dashboard and with `openaunt recon`, to two public services: crt.sh gets the domain, and Cloudflare's DNS-over-HTTPS service gets the domain, the host names found and a few standard names under the domain, such as `www` and those of mail records. Up to 15 hosts of the domain get the requests of the web check.
 
-pip downloads packages from your package index when you install OpenCAnt, and the Action does so on every run. There is no telemetry.
+pip downloads packages from your package index when you install OpenAunt, and the Action does so on every run. There is no telemetry.
 
 About secrets and private files:
 
-- Secrets of the kinds that the scan knows are redacted in the results that OpenCAnt prints, posts or stores.
+- Secrets of the kinds that the scan knows are redacted in the results that OpenAunt prints, posts or stores.
 - **They are not removed from what a review or an audit sends to the model.** The secrets scan reports them, and the model still gets the files that hold them. Scan with `--secrets-only` first, which sends nothing. Triage never sends findings about secrets, and redacts the code it sends line by line. A secret without a recognisable name or form, or on the line below its name, can still be in that code.
 - "Open print view" opens a report at an address with a random key. It works for 10 minutes for whoever has the address, on your computer.
 - The GitHub token of the dashboard stays in the memory of the server. It is sent to GitHub only, and is never written to disk or given to the browser page.
 - Gitignored files are never read. A file that is committed to git is not treated as ignored, even if it matches `.gitignore`.
 
-The default model, `claude-opus-5-6`, requires your organization to allow 30-day data retention. `--model` changes the model. If the model declines a request for safety reasons, the API can answer it with a fallback model.
+The default model is `claude-sonnet-5-6`. `--model` changes the model. If the model declines a request for safety reasons, the API can answer it with a fallback model.
 
 ## Configuration
 
-In a repository: the [rules and learnings](#rules-and-learnings) in `.opencant/rules.md` and `.opencant/learnings.md`. The command line has no other configuration file, so everything else is an option, such as `--exclude`.
+In a repository: the [rules and learnings](#rules-and-learnings) in `.openaunt/rules.md` and `.openaunt/learnings.md`. The command line has no other configuration file, so everything else is an option, such as `--exclude`.
 
-In the dashboard, for each repository: files to exclude, security findings only, model, effort, whether a full scan includes the AI review, the OSV.dev lookup and the resolving of unpinned Python requirements, the coverage target and the quality gates. The command line does not use these.
+In the dashboard, for each repository: files to exclude, security findings only, whether a full scan includes the AI review, the OSV.dev lookup and the resolving of unpinned Python requirements, the coverage target and the quality gates. The command line does not use these.
 
 Environment variables:
 
@@ -137,44 +141,82 @@ Environment variables:
 | --- | --- |
 | `ANTHROPIC_API_KEY` | the key for the Claude API; not needed after `ant auth login` |
 | `ANTHROPIC_LOG` | the log level of the `anthropic` package; `debug` is lowered to `info`, because request bodies hold your code |
-| `OPENCANT_HOME` | the data directory of the dashboard, instead of the one under `APPDATA` or `XDG_CONFIG_HOME` |
+| `OPENAUNT_HOME` | the data directory of the dashboard, instead of the one under `APPDATA` or `XDG_CONFIG_HOME` |
 | `GH_TOKEN`, `GITHUB_TOKEN` | a GitHub token that the dashboard uses if you choose it on the sign-in page; with `--github`, `GITHUB_TOKEN` posts the comments |
-| `OPENCANT_GITHUB_CLIENT_ID` | the client ID of another OAuth app, with Device Flow enabled |
-| `OPENCANT_GITHUB_CLIENT_SECRET` | the client secret of that app; turns on the sign-in by redirect |
-| `OPENCANT_GITHUB_WEB_URL` | the address of GitHub Enterprise Server instead of `https://github.com` |
-| `OPENCANT_GITHUB_API_URL` | its API, such as `https://ghe.example.com/api/v3`, instead of `https://api.github.com` |
+| `OPENAUNT_GITHUB_CLIENT_ID` | the client ID of another OAuth app, with Device Flow enabled |
+| `OPENAUNT_GITHUB_CLIENT_SECRET` | the client secret of that app; turns on the sign-in by redirect |
+| `OPENAUNT_GITHUB_WEB_URL` | the address of GitHub Enterprise Server instead of `https://github.com` |
+| `OPENAUNT_GITHUB_API_URL` | its API, such as `https://ghe.example.com/api/v3`, instead of `https://api.github.com` |
 | `GITHUB_EVENT_PATH`, `GITHUB_REPOSITORY`, `GITHUB_API_URL` | set by GitHub Actions, read with `--github` only |
 
-The `anthropic` package reads more variables that start with `ANTHROPIC_`, such as `ANTHROPIC_BASE_URL`. OpenCAnt does not read a `.env` file.
+The `anthropic` package reads more variables that start with `ANTHROPIC_`, such as `ANTHROPIC_BASE_URL`. OpenAunt does not read a `.env` file.
+
+## Choosing the AI model
+
+The AI review, the audit and the triage use Claude unless you choose another provider: on the Profile page of the dashboard, for all repositories, or with options on the command line. The two do not share the choice.
+
+**OpenAunt was built and checked with Claude models only. Nothing here was run against the real API of any other provider**: that part is written from their documentation and tested with local stand-ins. Other models also differ in how well they follow instructions and use tools, so expect more missed problems and more wrong findings from some. OpenAunt does not know what a model costs. Look up the prices at the provider.
+
+| Provider | `--provider` | Key | You also give |
+| --- | --- | --- | --- |
+| Claude (Anthropic), the default | `anthropic` | `ANTHROPIC_API_KEY`, or `ant auth login` | |
+| GPT (OpenAI) | `openai` | `OPENAI_API_KEY` | the model |
+| Gemini (Google) | `gemini` | `GEMINI_API_KEY` | the model |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | the model |
+| Azure AI Foundry | `azure` | `AZURE_OPENAI_API_KEY` | the address, such as `https://<resource>.openai.azure.com/openai/v1`, and the name of your deployment as the model |
+| LiteLLM proxy | `litellm` | `LITELLM_API_KEY`, if the proxy asks for one | the address, such as `http://127.0.0.1:4000/v1`, and the model |
+| Sarvam | `sarvam` | `OPENAUNT_API_KEY` | the model |
+| Another OpenAI-compatible endpoint | `custom` | `OPENAUNT_API_KEY`, if it asks for one | the address and the model |
+
+- **OpenAI and Azure.** OpenAunt speaks the chat-completions API. The newest models of OpenAI may need another API that it does not speak yet: they refuse the tools that the review and the audit need. Some others accept tools only with the reasoning effort `none`. Claude models on Azure do not work here either.
+- **Gemini.** The terms of Google for unpaid use say that content is used to improve its products and that people may read it.
+- **Sarvam.** Its settings come from an incomplete reading of its documentation and are unverified.
+
+On the command line:
+
+```sh
+openaunt --provider openai --model <model-id>
+openaunt --provider litellm --base-url http://127.0.0.1:4000/v1 --model <model-id>
+```
+
+`OPENAUNT_PROVIDER`, `OPENAUNT_MODEL` and `OPENAUNT_BASE_URL` stand in for the options. When `--provider` names another provider than `OPENAUNT_PROVIDER`, the other two variables do not count.
+
+On the Profile page you choose from the models that the provider lists, or type the id of one that is not listed. There are two ways to give a key: the environment variable, set before the dashboard starts, or a key for the session, which stays in the memory of the dashboard and is lost when it stops. The dashboard never writes a key to disk and never shows it again. For Sarvam and for another endpoint you can name a different variable there.
+
+"Test connection" sends one small request, which uses a few tokens of your account, and shows whether the model accepts tools and a JSON schema. A model that refuses tools cannot do the review or the audit. The triage works without them.
+
+What is sent is the same for every provider, see [What leaves your machine](#what-leaves-your-machine). It goes to the address you configured and nowhere else: a redirect is not followed. The address has to start with `https://`, or with `http://` for a program on this computer. A proxy or a service such as OpenRouter then passes the code on by its own rules. Nothing in a repository can change the provider, the model or the address.
+
+The GitHub Action still uses Claude only. The editor extension runs the command line, so the variables above count for it if the editor has them.
 
 ## The command line
 
-Run it inside a git repository. `opencant review` is the same as `opencant`.
+Run it inside a git repository. `openaunt review` is the same as `openaunt`.
 
 ```sh
-opencant                      # everything not yet committed, including untracked files
-opencant --staged             # only what is staged
-opencant --base main          # everything since the merge-base with main, plus uncommitted work; not with --staged
-opencant --full               # every file of the last commit, not only changes; not with --staged, --base or --github
-opencant --exclude 'gen/**'   # do not review matching files; can be repeated
-opencant --security-only      # report only security findings
-opencant --secrets-only       # only the secrets scan: no model, API key or network; not with --github
-opencant --json               # one JSON document on stdout: {findings, skipped, errors}
-opencant --sarif ../out.sarif # also write the findings to a file as SARIF 2.1.0
-opencant --fail-on major      # exit 1 on major or critical findings (default: critical)
-opencant --effort high        # low, medium (default), high, xhigh or max
-opencant --model <model-id>   # use another Claude model
-opencant --help               # show the help
+openaunt                      # everything not yet committed, including untracked files
+openaunt --staged             # only what is staged
+openaunt --base main          # everything since the merge-base with main, plus uncommitted work; not with --staged
+openaunt --full               # every file of the last commit, not only changes; not with --staged, --base or --github
+openaunt --exclude 'gen/**'   # do not review matching files; can be repeated
+openaunt --security-only      # report only security findings
+openaunt --secrets-only       # only the secrets scan: no model, API key or network; not with --github
+openaunt --json               # one JSON document on stdout: {findings, skipped, errors}
+openaunt --sarif ../out.sarif # also write the findings to a file as SARIF 2.1.0
+openaunt --fail-on major      # exit 1 on major or critical findings (default: critical)
+openaunt --effort high        # low, medium (default), high, xhigh or max
+openaunt --model <model-id>   # use another Claude model
+openaunt --help               # show the help
 
 # Used by the Action: post the review to the pull request of the current GitHub Actions run.
 # --comment-on: comment inline at this severity or above (default: major)
-opencant --base refs/remotes/origin/main --github --comment-on minor
+openaunt --base refs/remotes/origin/main --github --comment-on minor
 
 # Store a coverage report in the dashboard. Without the options: this repository, its HEAD and its current branch.
-opencant coverage coverage.xml --repo ../app --commit <commit-id> --branch main
+openaunt coverage coverage.xml --repo ../app --commit <commit-id> --branch main
 
-opencant recon example.com --authorized  # discovery and front-page checks of a domain
-opencant ui --port 0                     # the dashboard, on any free port
+openaunt recon example.com --authorized  # discovery and front-page checks of a domain
+openaunt ui --port 0                     # the dashboard, on any free port
 ```
 
 `--full` reviews every file as it is in the last commit. Uncommitted changes and untracked files are not part of it. It sends the reviewed files to the Claude API and costs accordingly: up to 200 files and 1.5 MB of content. Before the first request it prints how many files and how much content that is. In a repository over these limits, source code goes first, then the other text files, each in path order, and the rest is listed as skipped.
@@ -183,9 +225,9 @@ With `--secrets-only`, `--full` scans every tracked file for secrets without the
 
 Findings go to stdout. Progress, skipped files and errors go to stderr.
 
-`opencant recon <domain> --authorized` discovers hosts from public certificate-transparency and DNS data, checks email authentication, and assesses up to 15 discovered front pages using the existing passive web checks. `--authorized` confirms that you own the domain or may assess it. The JSON output includes the discovered hosts, records, providers and technologies, email-security grade, per-host findings, request evidence and errors. Only Cloudflare DNS-over-HTTPS, crt.sh and discovered hosts under the entered domain are contacted; unrelated names from those services are discarded. It always prints JSON. Look in its `errors`, because the exit code is 0 also when it found nothing or refused to start.
+`openaunt recon <domain> --authorized` discovers hosts from public certificate-transparency and DNS data, checks email authentication, and assesses up to 15 discovered front pages using the existing passive web checks. `--authorized` confirms that you own the domain or may assess it. The JSON output includes the discovered hosts, records, providers and technologies, email-security grade, per-host findings, request evidence and errors. Only Cloudflare DNS-over-HTTPS, crt.sh and discovered hosts under the entered domain are contacted; unrelated names from those services are discarded. It always prints JSON. Look in its `errors`, because the exit code is 0 also when it found nothing or refused to start.
 
-`--sarif` works in every mode and does not change the other output. The file is written only when no part of the review failed, even with no findings, so a failed run does not close alerts; a file already at that path is then left as it is. It does not cover files OpenCAnt skipped, such as excluded files and those over the file or size limits. If it cannot be written, the exit code is 2, whatever was found. When running locally, write it outside the repository or to a gitignored path, otherwise the next run reviews it as a change.
+`--sarif` works in every mode and does not change the other output. The file is written only when no part of the review failed, even with no findings, so a failed run does not close alerts; a file already at that path is then left as it is. It does not cover files OpenAunt skipped, such as excluded files and those over the file or size limits. If it cannot be written, the exit code is 2, whatever was found. When running locally, write it outside the repository or to a gitignored path, otherwise the next run reviews it as a change.
 
 `--exclude` takes a git `:(glob)` pathspec relative to the repository root: `*` does not match `/`, `**` matches any number of directories, matching is case-sensitive, and the plain name of a directory covers everything under it. A pattern with wildcards needs a trailing `/**` to cover a directory: `**/node_modules/**`, not `**/node_modules`. Excluded files are listed as skipped and do not count toward the file limit. The model can still read them as context.
 
@@ -193,16 +235,16 @@ To check for secrets before every commit, put this in `.git/hooks/pre-commit` an
 
 ```sh
 #!/bin/sh
-opencant --staged --secrets-only
+openaunt --staged --secrets-only
 ```
 
 ## Secrets
 
-Every review also scans the added lines for secrets, without the model. With `--full`, those are all lines of the reviewed files. Each one is reported as a critical security finding, even if the model part of the review fails. It finds AWS access key IDs, GitHub tokens, GitLab tokens, Slack tokens, Slack webhook URLs, Stripe live keys, Google API keys, Anthropic API keys, OpenAI API keys, npm tokens, SendGrid API keys and private keys.
+Every review also scans the added lines for secrets, without the model. With `--full`, those are all lines of the reviewed files. Each one is reported as a critical security finding, even if the model part of the review fails. It finds AWS access key IDs, GitHub tokens, GitLab tokens, Slack tokens, Slack webhook URLs, Stripe live keys, Google API keys, Anthropic API keys, OpenAI API keys, npm tokens, SendGrid API keys, private keys and JSON Web Tokens.
 
 The secret itself is never printed or posted, only its kind, its first four characters and its length, or a fixed text for a private key. If the model quotes a secret of one of these kinds in a finding, it is redacted there too. A private key quoted without its header line is not recognised as one. The hidden marker in a secret's comment and the `--json` output carry a short hash of the secret (`fingerprint` in the JSON).
 
-To silence a false match, put `opencant:allow-secret` on that line, or leave the file out with `--exclude`.
+To silence a false match, put `openaunt:allow-secret` on that line, or leave the file out with `--exclude`.
 
 The scan does not look for passwords or random-looking strings in general, and it does not search git history. Skipped files and anything after the first 10,000 characters of a line are not scanned. A token joined directly to other letters, digits, `_` or `-` is not matched. Values that look like placeholders are ignored: those containing `example`, `your`, `placeholder` or `xxxx`, and Slack, Anthropic and OpenAI keys without a digit.
 
@@ -212,18 +254,18 @@ On a line that holds a secret, a security finding from the model is replaced by 
 
 Two optional Markdown files steer every review:
 
-- `.opencant/rules.md`: what the reviewer must apply, such as project conventions and things to always flag.
-- `.opencant/learnings.md`: facts about the project that explain away findings, so the same false finding is not reported again.
+- `.openaunt/rules.md`: what the reviewer must apply, such as project conventions and things to always flag.
+- `.openaunt/learnings.md`: facts about the project that explain away findings, so the same false finding is not reported again.
 
 They apply to all files. They can change what is reported, but not the output format or what the tools may read. With `--security-only`, a broken rule is reported only if the model labels it a security problem.
 
 A file that is over 32 KB, starts with a UTF-16 byte order mark or contains NUL bytes is not applied and is listed as skipped. Local reviews read both files from the working tree, where the same goes for a gitignored file or one reached through a link.
 
-With `--github`, OpenCAnt reads both files from the base branch as it is when the review runs. A pull request that adds or edits them is reviewed under the base branch's version until it is merged. This does not cover the workflow file: a pull request from the same repository can still edit that.
+With `--github`, OpenAunt reads both files from the base branch as it is when the review runs. A pull request that adds or edits them is reviewed under the base branch's version until it is merged. This does not cover the workflow file: a pull request from the same repository can still edit that.
 
 ## The dashboard
 
-`opencant ui` starts a local server for a dashboard over your repositories and prints the URL to open. It runs until you press Ctrl+C. It is made for one user: there are no accounts and no roles.
+`openaunt ui` starts a local server for a dashboard over your repositories and prints the URL to open. It runs until you press Ctrl+C. It is made for one user: there are no accounts and no roles.
 
 ### DAST
 
@@ -235,7 +277,7 @@ Open a check in the **Check history** of the site for request timings, checks th
 
 ### Assessment reports
 
-Under **Reports**, select one repository or site, all of them, or exclude either source. You can add a finished discovery that the dashboard ran. The JSON result of `opencant recon` cannot be attached. The web checks in a discovery are shown in the report, but do not count as its findings. Download a report as HTML, JSON or Excel. The Excel workbook includes Summary, Findings, History, Requests and Coverage sheets. Open the HTML in a browser to print or save a PDF.
+Under **Reports**, select one repository or site, all of them, or exclude either source. You can add a finished discovery that the dashboard ran. The JSON result of `openaunt recon` cannot be attached. The web checks in a discovery are shown in the report, but do not count as its findings. Download a report as HTML, JSON or Excel. The Excel workbook includes Summary, Findings, History, Requests and Coverage sheets. Open the HTML in a browser to print or save a PDF.
 
 Each finding has a status, from this report and the earlier ones with the same name, scope label and selection:
 
@@ -298,11 +340,11 @@ Use unique deployment IDs and timestamps with time zones. Mark a production chan
 - Pentest, Cloud security, DAST, Engineering metrics: described above.
 - Settings: the version, the data directory, the defaults and the GitHub connection, with a button to sign out or in.
 
-Current findings are those of the latest completed full scan, and what later reviews and secrets scans added. Without a full scan they are those of the latest completed review and of a secrets scan after it. Findings that you dismissed or marked as false positives are not among them. The code shown with a finding is the file as it is now.
+Current findings are those of the latest completed full scan of the [tracked branch](#full-scan), and what later reviews and secrets scans of that branch added. Reviews of pull requests are on the board of pull requests only. Without a full scan they are those of the latest completed review and of a secrets scan after it. Findings that you dismissed or marked as false positives are not among them. The code shown with a finding is the file as it is now.
 
 ### The Hotlist
 
-The order comes from a score that is OpenCAnt's own, not a standard one. The details of a finding list every part of it with its points:
+The order comes from a score that is OpenAunt's own, not a standard one. The details of a finding list every part of it with its points:
 
 - The severity is the base. Smaller parts are added or taken away: the CVSS score of a dependency, an available fix, use only in development, a link to a site that you marked as production, a path that the AI audit found or confirmed, and the AI triage.
 - A malicious package and an exposed secret come before any severity. A likely false positive with high confidence counts as one severity less, but stays in the list.
@@ -313,20 +355,38 @@ The score has no exploit-probability feed, no list of vulnerabilities known to b
 
 It shows the latest scan, the list of all scans and the button "Start new scan". Other pages open from two rows of buttons:
 
-- Configure: "AI code review" has the review settings (security findings only, model and effort). "Analysis configuration" has the files to exclude, the three switches for full scans described below, the limits of the AI review, and the button that removes the repository from the dashboard. "Quality gates" has the conditions described below.
+- Configure: "AI code review" has the review settings (security findings only) and says which model is used. "Analysis configuration" has the files to exclude, the three switches for full scans described below, the limits of the AI review, and the button that removes the repository from the dashboard. "Quality gates" has the conditions described below.
 - View: the findings, the pull requests of a GitHub repository or "Review changes" for a local folder, the history, the metrics and the rules. Rules are the two files described above: you can edit those of a local folder, and if a file changed on disk in the meantime, the page asks before it overwrites it. "Review changes" reviews uncommitted changes, staged changes or everything since a branch.
 
 ### Full scan
 
 "Start new scan" checks the whole repository, not only changes: static analysis, secrets, infrastructure files, dependencies and their licences, cryptography, antipatterns, missing documentation, complex functions, duplicated and dead code. All of this runs on your computer. Three switches, preset in "Analysis configuration", say what may leave it:
 
-- "Include the AI review" sends every tracked file as it is in the latest commit, without uncommitted changes, to the Claude API, and costs accordingly. The model can read other files of the repository as well. It takes at most 200 files and 1.5 MB, source code first. Files over that, binary files, lockfiles, generated files and files over about 200 KB are skipped. The dialog shows the numbers and the review settings before anything is sent. Without this switch a scan needs no API key.
+- "Include the AI review" sends every tracked file as it is in the latest commit, without uncommitted changes, to the provider of the model you [chose](#choosing-the-ai-model), and costs accordingly. The model can read other files of the repository as well. It takes at most 200 files and 1.5 MB, source code first. Files over that, binary files, lockfiles, generated files and files over about 200 KB are skipped. The dialog shows the numbers and the review settings before anything is sent. Without this switch a scan needs no API key.
 - "Check dependencies against OSV.dev" sends the names and versions of the packages in the lock files to OSV.dev. Without it no known vulnerabilities are found.
-- "Resolve unpinned Python requirements", off by default, asks pypi.org about the Python packages of the project, at most 300 in a scan. A requirement without an exact version counts as its newest matching release of that day, which is not from a lock file, so the versions that you have installed can differ. A package that a lock or compiled file already pins is not resolved, and nothing is when a file in the repository names another package index; see [What leaves your machine](#what-leaves-your-machine) before you use it with private packages. Only the requirements that the project names are resolved, not what these packages need in turn. Nothing from the repository is installed or run.
+- "Resolve unpinned Python requirements", off by default, resolves the project's Python requirements without an exact version, and follows the requirements that those packages declare, to the newest matching releases of that day. It does so for CPython on 64-bit Linux, in the version that `requires-python` or `.python-version` declares, or else 3.13; the scan says which. The result is what a new installation there would most likely get, not what is deployed, and packages that a lock or compiled file pins keep that version. It sends the names and versions of all those packages to pypi.org, with at most 600 requests in a scan, and is skipped when a file in the repository names another package index; see [What leaves your machine](#what-leaves-your-machine) before you use it with private packages.
 
-For a GitHub repository a scan covers the default branch and downloads or updates the copy first.
+A scan can be of any branch, which you choose when you start it. For a GitHub repository it downloads or updates the copy of that branch first; copies of the five branches used last are kept beside the one of the default branch. In a local folder the branch that is checked out is scanned as it is on disk, with uncommitted changes. Any other branch is scanned from its committed files, which are exported to the data directory for as long as the scan runs. Your working tree, index, branches and `.git` are not touched.
+
+One branch of each repository is the **tracked branch**: the default branch on GitHub, or the branch of the first scan of a local folder. Change it on the page of the repository. The current findings, the Overview, the Hotlist, the quality gates and the dashboards are about tracked branches only, and "Issues fixed over time" compares scans of one branch. Scans of other branches have their own reports. A finding that you dismissed is dismissed on every branch.
+
+Under "File scope" you can name files to scan or to skip, with the same patterns as the exclusions. Such a scan is marked as partial, and changes no number outside its own report. When the newest scan of the branch was of the same commit, options and files, the dialog says so and links to it.
 
 Click a scan in the list for its report: one card for each kind of finding, with the number of open ones. Each card opens a page with the findings, where you can search and sort them, see one with its code in a side panel, copy a link to it or a prompt for a coding assistant, and dismiss it or mark it as a false positive with a reason. That decision also holds in later scans, until you reopen the finding.
+
+Findings of the secrets, static analysis and cryptography checks in test code are shown apart, as "in test code" on the card and in a tab of that name, and are in no number of open findings. That says where they are, not that they are false. Test code is what is in a folder `test`, `tests`, `__tests__`, `spec`, `fixtures`, `__fixtures__`, `__snapshots__` or `examples`, and files named `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`. Scans from before this was added count all of them as open.
+
+A real key can be in a test file. So a secret in test code still counts as open, with the label "In a test file", unless one of these says that it is made up:
+
+- The line above it has the marker `openaunt:allow-secret`. On the line itself the marker leaves the secret out altogether.
+- It is an example from published documentation.
+- One of the words example, test, dummy, fake, sample, placeholder or xxxx is in it, or in the name that it is given to on that line, as a word of its own: `TEST_KEY` or `sk-proj-test-…`, but not `latest_key` or letters inside of random text.
+- It only repeats itself: its random part is one block over and over, or at least half of it is one character in a row.
+- It is the header of a private key with no key behind it: fewer than 40 Base64 characters before the footer, or before the end of the text in quotes or of the paragraph.
+- It is a JSON Web Token whose header says `"alg": "none"`, or whose signature is empty or shorter than 43 characters, which is the length for HS256. The repetition above and the import below do not count for these tokens.
+- The file imports a module of the repository that finds secrets, known by its name, such as `secretscan` or `secret_detector`.
+
+"Code lines" in the report are the lines that are neither blank nor only a comment, without test, vendored and generated files and documents.
 
 A vulnerable dependency has two severities. The pages about dependencies show that of the advisory, as critical, high, medium or low: from its CVSS 3.0 or 3.1 score, or else from its label. Without either there is none. Quality gates, and the counts in the lists of scans and repositories, use the three levels of the other scanners, critical, major and minor. There a package that is used only for development counts one level lower, and a malicious one is always critical.
 
@@ -353,14 +413,14 @@ Findings whose code changed since the scan are left out. A new scan has no label
 The dashboard does not run your tests. It reads the coverage report that your test tool writes, as Cobertura XML or LCOV, of at most 20 MB. Choose "Upload report" on the Coverage page, or in a script or in CI on this computer:
 
 ```sh
-opencant coverage coverage.xml   # in the folder of the repository; or --repo <path>, --commit <id>, --branch <name>
+openaunt coverage coverage.xml   # in the folder of the repository; or --repo <path>, --commit <id>, --branch <name>
 ```
 
 The repository must be in the dashboard already, which need not be running. A report with a document type declaration is refused. Istanbul and gcovr write one into their XML, so upload their LCOV report instead. The newest 200 uploads of a repository are kept.
 
 ### Quality gates
 
-A gate is a condition that describes failure, such as "more than 0 open findings of static analysis at or above critical" or "total coverage below 80%". The enabled gates of a repository are checked at the end of every full scan, and the scan fails when one of the conditions is true. Only open findings count. When a scanner failed, its gate fails too. A gate about something that the scan did not look for, or about coverage without a report for the scanned commit, is not applicable.
+A gate is a condition that describes failure, such as "more than 0 open findings of static analysis at or above critical" or "total coverage below 80%". The enabled gates of a repository are checked at the end of every full scan, and the scan fails when one of the conditions is true. Only open findings count, and those in test code only when "Also count findings in test code" is on for the condition, which it is not at first. When a scanner failed, its gate fails too. A gate about something that the scan did not look for, or about coverage without a report for the scanned commit, is not applicable.
 
 At first, any open secret and any open critical finding of static analysis, infrastructure files, dependencies or the AI review fails a scan. Change this under "Quality gates" on the page of a repository. A stored result stays as it is: after dismissing findings, uploading a report or changing the gates, choose "Re-evaluate" in the report of a failed scan.
 
@@ -393,12 +453,12 @@ Downloads use the token of your GitHub session. Without a session, only public r
 The dashboard opens on a GitHub sign-in page. There are two ways to sign in with an OAuth app:
 
 - With a code: GitHub's device flow with the project's OAuth app, which needs no setup. The page shows a code, and you enter it on GitHub.
-- By redirect: with `OPENCANT_GITHUB_CLIENT_SECRET` set, "Sign in with GitHub" takes you to GitHub and back, with no code to type. You need the client secret of an OAuth App you control, whose callback address is `http://127.0.0.1:4319/`, and its client ID in `OPENCANT_GITHUB_CLIENT_ID`. Set both in the environment before you start `opencant ui`, and never commit the secret.
+- By redirect: with `OPENAUNT_GITHUB_CLIENT_SECRET` set, "Sign in with GitHub" takes you to GitHub and back, with no code to type. You need the client secret of an OAuth App you control, whose callback address is `http://127.0.0.1:4319/`, and its client ID in `OPENAUNT_GITHUB_CLIENT_ID`. Set both in the environment before you start `openaunt ui`, and never commit the secret.
 
 What you can choose to include:
 
 - Public repositories only: asks for no permission beyond public information.
-- Include private repositories: asks for the `repo` scope, because GitHub has no read-only one for private repositories. GitHub words this permission as full access to your private repositories. OpenCAnt only reads.
+- Include private repositories: asks for the `repo` scope, because GitHub has no read-only one for private repositories. GitHub words this permission as full access to your private repositories. OpenAunt only reads.
 
 If you gave the app the larger permission before, GitHub can grant it again. Settings shows what was granted. To take it back, remove the app in your GitHub settings under Applications.
 
@@ -413,7 +473,7 @@ For GitHub Enterprise Server set the client ID and both addresses, see [Configur
 - A link to a page works in every tab of the same browser until the server restarts. After that, open the newly printed URL once.
 - Network paths (`\\server\share`) cannot be added.
 - About 50 runs are kept per repository, always including the newest completed review and the newest completed secrets scan. A pull request whose reviews are no longer kept shows as not reviewed.
-- A hung review cannot be cancelled from the page. Restart `opencant ui`, and it is marked failed.
+- A hung review cannot be cancelled from the page. Restart `openaunt ui`, and it is marked failed.
 - The data directory holds the list of repositories with their settings, their runs and inventories, the states of findings, coverage uploads, deployments, sites with their checks, discoveries, assessment reports and the copies of GitHub repositories. Nothing is written to your local repositories except the two rules files, when you save them.
 
 ### Security model
@@ -428,10 +488,12 @@ For GitHub Enterprise Server set the client ID and both addresses, see [Configur
 
 ## The GitHub Action
 
+Workflows that use the Action under the repository's old name must change their `uses:` line, because GitHub does not redirect Actions after a repository is renamed.
+
 The workflow is under [Quick start](#as-a-github-action). It needs the two permissions shown there, and the Anthropic API key as a secret.
 
 - It supports Linux runners (x86-64 and arm64) with Python 3.11, 3.12 or 3.13 as `python3`, such as `ubuntu-24.04`. `ubuntu-22.04` has an older one: run `actions/setup-python` before it there. On macOS and Windows runners it does not work.
-- It runs OpenCAnt from the commit you chose, without building it. On every run pip gets the `anthropic` package and what that needs from pypi.org into a new environment outside the repository, which is deleted afterwards. `action/requirements.lock` pins each package to one version and to the SHA-256 hashes of its files, so that the commit SHA fixes these as well.
+- It runs OpenAunt from the commit you chose, without building it. On every run pip gets the `anthropic` package and what that needs from pypi.org into a new environment outside the repository, which is deleted afterwards. `action/requirements.lock` pins each package to one version and to the SHA-256 hashes of its files, so that the commit SHA fixes these as well.
 - Nothing of the repository under review is imported or run, not even when the workflow has `PYTHONPATH`, `PIP_CONSTRAINT` or an entry of `PATH` that leads into it. This does not hold for a workflow that takes the Action from the repository under review, with `uses: ./`.
 - Of the workflow's environment it uses only `PATH`, `HOME`, `LD_LIBRARY_PATH`, the usual proxy variables (such as `HTTPS_PROXY`) and certificate variables (such as `SSL_CERT_FILE`), `ANTHROPIC_BASE_URL`, and what GitHub sets. Set `ANTHROPIC_BASE_URL` to send the requests to the Claude API through a gateway of your own; it then receives the API key and the code. pip settings, such as a mirror, and other `ANTHROPIC_` variables have no effect.
 - Findings at or above `comment-on` (default `major`) are posted inline on the changed lines. A later push does not repeat a comment already posted for the same file, line and category. A secret is matched by which secret it is as well, so a different secret on that line still gets its own comment.
@@ -446,25 +508,25 @@ The workflow is under [Quick start](#as-a-github-action). It needs the two permi
 To show the findings in the repository's Security tab, add `security-events: write` to the workflow's `permissions`, set `sarif-file`, and upload the file in an extra step. Private repositories also need `actions: read` and GitHub's code security feature enabled.
 
 ```yaml
-      - uses: GeneralSubhra/codecant@<commit SHA>
-        id: opencant
+      - uses: GeneralSubhra/openaunt@<commit SHA>
+        id: openaunt
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          sarif-file: ${{ runner.temp }}/opencant.sarif
+          sarif-file: ${{ runner.temp }}/openaunt.sarif
       # The SHA: git ls-remote https://github.com/github/codeql-action v4 'v4^{}' (the last line, if there are two)
       - uses: github/codeql-action/upload-sarif@<commit SHA>
-        if: always() && steps.opencant.outputs.sarif-written == 'true'
+        if: always() && steps.openaunt.outputs.sarif-written == 'true'
         with:
-          sarif_file: ${{ runner.temp }}/opencant.sarif
+          sarif_file: ${{ runner.temp }}/openaunt.sarif
 ```
 
-`always()` uploads the file even when the check fails, and the `sarif-written` part skips the step when no file was written, such as for a failed review or a pull request from a fork. Dismissing an alert there is handled by GitHub, not by OpenCAnt.
+`always()` uploads the file even when the check fails, and the `sarif-written` part skips the step when no file was written, such as for a failed review or a pull request from a fork. Dismissing an alert there is handled by GitHub, not by OpenAunt.
 
 To update the pinned packages, or after changing the dependencies in `pyproject.toml`, run `python action/lock.py` and commit `action/requirements.lock`. It takes the newest versions that `pyproject.toml` allows, asks only pypi.org and its file host, and prints what changed.
 
 ## The editor extension
 
-`ide/vscode/` has an extension for Visual Studio Code. It runs the `opencant` that you installed and shows the findings in the Problems panel: a secrets scan, the scanners without the OSV.dev lookup, and a review of your uncommitted changes with the model, which asks for confirmation the first time in each repository. It refuses to run a program that is located inside an opened folder or the repository around it, so that a repository cannot choose what runs.
+`ide/vscode/` has an extension for Visual Studio Code. It runs the `openaunt` that you installed and shows the findings in the Problems panel: a secrets scan, the scanners without the OSV.dev lookup, and a review of your uncommitted changes with the model, which asks for confirmation the first time in each repository. It refuses to run a program that is located inside an opened folder or the repository around it, so that a repository cannot choose what runs.
 
 It has not been run in a real editor yet, only in tests with a stand-in on Windows. It is not packaged or published. How to install and try it, and its limits, are in [`ide/vscode/README.md`](ide/vscode/README.md).
 
@@ -515,12 +577,37 @@ python -m unittest discover -s tests
 
 The tests need no API key. Where a test needs the Claude API or GitHub, it uses a local stand-in.
 
-- `opencant/cli.py`: the command line. `gitdiff.py` collects the changes, `review.py` runs the review, `tools.py` has what the model may read, `secretscan.py`, `sarif.py` and `github.py` the secrets scan, the SARIF output and the pull request comments.
-- `opencant/scanners/`: the scanners that work without the model.
-- `opencant/audit.py`, `triage.py`, `dast.py`, `recon.py`, `coverage.py`, `cvss.py`, `assessment.py`: the security audit, the triage, the web checks, the discovery, the coverage reports, the CVSS scores and the assessment reports.
-- `opencant/ui/`: the dashboard. `server.py` starts with a description of its API, and `public/` has the page.
+- `openaunt/cli.py`: the command line. `gitdiff.py` collects the changes, `review.py` runs the review, `tools.py` has what the model may read, `secretscan.py`, `sarif.py` and `github.py` the secrets scan, the SARIF output and the pull request comments.
+- `openaunt/scanners/`: the scanners that work without the model.
+- `openaunt/audit.py`, `triage.py`, `dast.py`, `recon.py`, `coverage.py`, `cvss.py`, `assessment.py`: the security audit, the triage, the web checks, the discovery, the coverage reports, the CVSS scores and the assessment reports.
+- `openaunt/ui/`: the dashboard. `server.py` starts with a description of its API, and `public/` has the page.
 - `action.yml` and `action/`: the GitHub Action and its pinned packages. `ide/vscode/`: the editor extension, with its own tests. `tests/`: the tests of the tool.
+
+## Renamed from OpenCAnt
+
+The tool was called OpenCAnt, its command and Python package `opencant`, and its repository `GeneralSubhra/codecant`. They are now OpenAunt, `openaunt` and `GeneralSubhra/openaunt`. Everything that the tool writes and shows has the new name, with one exception: the web check still calls itself `opencant-passive-check`. The rule ids of the scanners, such as `OC-AP-PY-001`, did not change.
+
+This keeps working without any action. Where both names are there, the new one counts:
+
+- The command `opencant` and `python -m opencant`, such as in git hooks.
+- The environment variables that start with `OPENCANT_`. One under the new name counts also when it is empty.
+- Your data. The first start of the dashboard copies the old data directory, `%APPDATA%\opencant` or `~/.config/opencant`, to the new one and says so. The old one stays as a backup, and what the old version still writes there is not taken over, so stop a dashboard of the old version first. If the copy fails, the old one is still used. With `OPENAUNT_HOME` or `OPENCANT_HOME` set, nothing is copied.
+- The folder `.opencant/` in a repository, as long as there is no `.openaunt/`. The two are never mixed. When you save rules or learnings in the dashboard, it writes both files to `.openaunt/` and leaves the old folder as it is.
+- The markers `opencant:allow-secret` and `opencant:ignore` in code.
+- The comments of earlier runs on open pull requests: they are updated and not posted again.
+- Verified sites. A DNS record at `_opencant-verify.<domain>` or a file at `/.well-known/opencant-verify.txt` still counts, also when it is looked for again after 30 days, and for a domain discovery. New sites are told the new names.
+- Scripts that send the token of the dashboard as `X-OpenCAnt-Token`, what the browser remembers of the dashboard, and the `opencant.*` settings of the editor extension.
+
+Three things you have to do yourself, if they apply to you:
+
+1. Change `uses: GeneralSubhra/codecant@…` in your workflows to `GeneralSubhra/openaunt`. GitHub does not redirect it, so those workflows fail until then.
+2. Rename `.opencant/` to `.openaunt/` and the markers in your code when it is convenient. A later version can drop the old names.
+3. If a firewall lets the web check through by its name, allow `openaunt-passive-check` as well. A later version will use that name.
+
+The rule ids in SARIF files now start with `openaunt/` instead of `opencant/`, so change filters that name them.
+
+GitHub does not carry code-scanning alerts over that were uploaded under the old name of the tool: they are listed as those of another tool, and alerts that you dismissed there come back as new ones.
 
 ## License
 
-MIT. OpenCAnt is not affiliated with CodeAnt AI.
+MIT. OpenAunt is not affiliated with CodeAnt AI.

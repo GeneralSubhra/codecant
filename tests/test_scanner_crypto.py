@@ -10,9 +10,9 @@ from unittest import mock
 from test_gitdiff import git, junction, temp_repo, write
 from test_scanner_sbom import SERIAL, check_syntax
 
-from opencant.scanners import crypto, docstrings
-from opencant.scanners.complexity import _JsScanner
-from opencant.scanners.crypto import scan_crypto, summarise_crypto, to_cbom
+from openaunt.scanners import crypto, docstrings
+from openaunt.scanners.complexity import _JsScanner
+from openaunt.scanners.crypto import scan_crypto, summarise_crypto, to_cbom
 
 MEGABYTE = 1024 * 1024
 FIX, PLAN, OPEN, OK = "fix-now", "plan-migration", "not-assessed", "no-issue"
@@ -200,7 +200,7 @@ hashlib.new("{PLANTED}")
 hashlib.pbkdf2_hmac("{PLANTED}", p, s, 1000)
 ECC.generate(curve="{PLANTED}")
 CryptContext(["{PLANTED}"])
-hashlib.md5(b"{PLANTED}")  # opencant:ignore
+hashlib.md5(b"{PLANTED}")  # openaunt:ignore
 """,
     "key.py": f'import hashlib\nKEY = """{HEADER.format("RSA PRIVATE " + "KEY")}\nMIIEpAIBAAKCAQEA\n{PLANTED}=="""; H = hashlib.sha1(KEY)\n',
     "b.js": f"""const crypto=require('crypto'); const jwt=require('jsonwebtoken');
@@ -248,7 +248,7 @@ class ScanTest(unittest.TestCase):
         self.assertTrue(all(("test or example code" in f["body"]) == (f["severity"] == "minor") for f in findings))
 
     def test_the_ignore_marker_keeps_the_asset(self):
-        files = {"a.py": "import hashlib\nhashlib.md5(a)  # opencant:ignore\nhashlib.md5(a)\n", "a.js": "require('crypto').createHash('md5') // opencant:ignore\n", "a.key": f"{PRIVATE} opencant:ignore\n"}
+        files = {"a.py": "import hashlib\nhashlib.md5(a)  # openaunt:ignore\nhashlib.md5(a)\n", "a.js": "require('crypto').createHash('md5') // openaunt:ignore\n", "a.key": f"{PRIVATE} openaunt:ignore\n"}
         result = self.scan(files)
         self.assertEqual([a["file"] for a in result["assets"]], ["a.js", "a.key", "a.py", "a.py"])
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.py", 3)])
@@ -296,13 +296,13 @@ class ScanTest(unittest.TestCase):
             self.assertEqual(crypto._canonical(name), "unknown", name)
 
     def test_a_lone_carriage_return_ends_a_line(self):
-        [asset] = self.scan({"a.py": "import hashlib\r# opencant:ignore\rhashlib.md5(a)\r\nb\n"})["assets"]
+        [asset] = self.scan({"a.py": "import hashlib\r# openaunt:ignore\rhashlib.md5(a)\r\nb\n"})["assets"]
         self.assertEqual((asset["line"], asset["snippet"]), (3, "hashlib.md5(a)"))
 
     def test_the_header_of_a_key_can_be_on_a_later_line(self):
         files = {
             "a.pem": f"Bag Attributes\n    friendlyName: x\n\n{PRIVATE}\nSECRETBODY\n", "b.pem": f"\r\n{PRIVATE}\r\n", "c.pem": PRIVATE.encode("utf-16"), "d.pem": f"{HEADER.format('CERTIFICATE')}\nx\n{HEADER.format('END')}\n{PRIVATE}\n",
-            "e.pem": "\n" * 19 + PRIVATE, "f.pem": "\n" * 20 + PRIVATE, "g.pem": f"\n{PRIVATE} opencant:ignore\n", "x/id_ed25519": HEADER.format("OPENSSH PRIVATE " + "KEY"), "x/id_ed25519.pub": PRIVATE, "my_id_rsa": PRIVATE, "id_ecdsa": "SECRETBODY",
+            "e.pem": "\n" * 19 + PRIVATE, "f.pem": "\n" * 20 + PRIVATE, "g.pem": f"\n{PRIVATE} openaunt:ignore\n", "x/id_ed25519": HEADER.format("OPENSSH PRIVATE " + "KEY"), "x/id_ed25519.pub": PRIVATE, "my_id_rsa": PRIVATE, "id_ecdsa": "SECRETBODY",
         }  # fmt: skip
         result = self.scan(files)
         self.assertEqual({a["file"]: (a["line"], a["rating"]) for a in result["assets"]}, {"a.pem": (4, FIX), "b.pem": (2, FIX), "c.pem": (1, FIX), "d.pem": (4, FIX), "e.pem": (20, FIX), "f.pem": (1, OPEN), "g.pem": (2, FIX), "x/id_ed25519": (1, FIX), "id_ecdsa": (1, OPEN)})
@@ -317,7 +317,7 @@ class ScanTest(unittest.TestCase):
 
     def test_the_limits_on_results(self):
         files = {f"{name}.py": "import hashlib\n" + "hashlib.sha256()\n" * 60 + "hashlib.md5()\n" * 60 for name in "abc"}
-        with mock.patch.object(crypto, "MAX_ASSETS", 200), mock.patch("opencant.scanners.sast.MAX_FINDINGS", 120):
+        with mock.patch.object(crypto, "MAX_ASSETS", 200), mock.patch("openaunt.scanners.sast.MAX_FINDINGS", 120):
             result = self.scan(files)
         self.assertEqual(summarise_crypto(result["assets"])["byRating"], {FIX: 180, PLAN: 0, OPEN: 0, OK: 20})
         self.assertEqual(len(result["findings"]), 120)
@@ -402,7 +402,7 @@ class SummaryAndCbomTest(unittest.TestCase):
         self.assertEqual(properties["a.py", 9], {"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": {"type": "key", "size": 2048}})
         self.assertEqual(properties["a.py", 10], {"assetType": "algorithm", "algorithmProperties": {"primitive": "ae", "parameterSetIdentifier": "256", "mode": "gcm"}})
         self.assertEqual(properties["a.py", 11]["algorithmProperties"], {"primitive": "block-cipher", "mode": "cbc"})
-        self.assertIn({"name": "opencant:rating", "value": FIX}, document["components"][1]["properties"])
+        self.assertIn({"name": "openaunt:rating", "value": FIX}, document["components"][1]["properties"])
         self.assertEqual(document, to_cbom(assets, "app", serial_number=SERIAL))
 
 

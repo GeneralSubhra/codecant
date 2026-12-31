@@ -9,10 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from opencant.ui.report import html_report, markdown_report
-from opencant.ui.server import start_server
-from opencant.ui.store import DamagedFile, Store, data_dir, new_run_id
-from opencant.ui.workbook import _cell
+from openaunt.ui.report import html_report, markdown_report
+from openaunt.ui.server import start_server
+from openaunt.ui.store import DamagedFile, Store, data_dir, new_run_id
+from openaunt.ui.workbook import _cell
 from test_gitdiff import write
 from test_ui_runs import HOSTILE
 from test_ui_server import UiTestCase, no_model, stored_run
@@ -95,8 +95,8 @@ class StoreTest(UiTestCase):
         write(d.home, {"runs/x.json": json.dumps(stored_run(repo, id="x"))})
         for id in ["..", "x", "../x", "..%2fx", "..\\x", "20260101T000000000Z-00000000/../../x"]:
             self.assertIsNone(d.store.read_run(repo["id"], id))
-            self.assertEqual(d.raw("GET", f"/api/runs/{repo['id']}/{id}", {"X-OpenCAnt-Token": d.token}).status, 404)
-            self.assertEqual(d.raw("GET", f"/api/runs/{id}/{new_run_id()}", {"X-OpenCAnt-Token": d.token}).status, 404)
+            self.assertEqual(d.raw("GET", f"/api/runs/{repo['id']}/{id}", {"X-OpenAunt-Token": d.token}).status, 404)
+            self.assertEqual(d.raw("GET", f"/api/runs/{id}/{new_run_id()}", {"X-OpenAunt-Token": d.token}).status, 404)
         # Not even read, or it would be put aside.
         self.assertTrue(os.path.exists(os.path.join(d.home, "runs", "x.json")))
         # Nor one in a registry that somebody changed.
@@ -117,7 +117,7 @@ class StoreTest(UiTestCase):
         repo = d.add(self.temp_repo())
         run = stored_run(repo, status="running", finishedAt=None)
         d.store.save_run(run)
-        with mock.patch.dict(os.environ, {"OPENCANT_HOME": d.home}), self.assertRaisesRegex(RuntimeError, "already in use"):
+        with mock.patch.dict(os.environ, {"OPENAUNT_HOME": d.home}), self.assertRaisesRegex(RuntimeError, "already in use"):
             start_server(d.port, no_model)
         self.assertEqual(d.store.read_run(repo["id"], run["id"])["status"], "running")
 
@@ -132,10 +132,10 @@ class StoreTest(UiTestCase):
 
     def test_the_data_directory_follows_the_environment(self):
         place = os.path.abspath("/x")
-        self.assertEqual(data_dir({"OPENCANT_HOME": place}), place)
+        self.assertEqual(data_dir({"OPENAUNT_HOME": place}), place)
         env = {"APPDATA": place} if sys.platform == "win32" else {"XDG_CONFIG_HOME": place}
-        self.assertEqual(data_dir(env), os.path.join(place, "opencant"))
-        self.assertEqual(os.path.basename(data_dir({})), "opencant")
+        self.assertEqual(data_dir(env), os.path.join(place, "openaunt"))
+        self.assertEqual(os.path.basename(data_dir({})), "openaunt")
 
     @unittest.skipIf(os.name == "nt", "Windows has no such modes")
     def test_only_the_owner_may_read_the_data(self):

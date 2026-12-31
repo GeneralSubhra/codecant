@@ -2,8 +2,8 @@ import re
 import unittest
 from pathlib import Path
 
-from opencant import __version__
-from opencant.sarif import to_sarif
+from openaunt import __version__
+from openaunt.sarif import to_sarif
 
 
 def finding(name, severity="major", title="bug", **rest):
@@ -33,13 +33,13 @@ class SarifTest(unittest.TestCase):
         self.assertRegex(log["$schema"], r"sarif.*2\.1\.0")
         self.assertEqual(len(log["runs"]), 1)
         driver = log["runs"][0]["tool"]["driver"]
-        self.assertEqual([driver["name"], driver["version"]], ["OpenCAnt", version])
-        self.assertEqual([r["id"] for r in driver["rules"]], ["opencant/security", "opencant/bug"])
+        self.assertEqual([driver["name"], driver["version"]], ["OpenAunt", version])
+        self.assertEqual([r["id"] for r in driver["rules"]], ["openaunt/security", "openaunt/bug"])
         self.assertEqual(log["runs"][0]["results"], [
-            result("opencant/security", "error", "Leak\n\nb", "a.js", 4),
-            result("opencant/bug", "warning", "bug\n\nb", "src/my%20dir/c%23.js", 2),
+            result("openaunt/security", "error", "Leak\n\nb", "a.js", 4),
+            result("openaunt/bug", "warning", "bug\n\nb", "src/my%20dir/c%23.js", 2),
             # SARIF does not allow a line below 1.
-            result("opencant/bug", "note", "bug\n\nb", "b.js", 1),
+            result("openaunt/bug", "note", "bug\n\nb", "b.js", 1),
         ])
 
 

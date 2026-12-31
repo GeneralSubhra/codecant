@@ -10,11 +10,11 @@ from unittest import mock
 
 import httpx2
 
-from opencant.gitdiff import git
-from opencant.scanners.run import identified
-from opencant.triage import BUDGET, FAILED, SECRET as NEVER_SENT
-from opencant.ui import server as ui_server
-from opencant.ui.store import Store
+from openaunt.gitdiff import git
+from openaunt.scanners.run import identified
+from openaunt.triage import BUDGET, FAILED, SECRET as NEVER_SENT
+from openaunt.ui import server as ui_server
+from openaunt.ui.store import Store
 from test_gitdiff import write
 from test_review import reply, text
 from test_triage import asked, overloaded, prompt_of, verdict
@@ -64,7 +64,7 @@ class Model:
 class TriageTestCase(UiTestCase):
     def setUp(self):
         super().setUp()
-        for patch in [mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), mock.patch("opencant.audit.RETRY_SECONDS", 0)]:
+        for patch in [mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), mock.patch("openaunt.audit.RETRY_SECONDS", 0)]:
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -103,7 +103,7 @@ class PreviewTest(TriageTestCase):
         d, repo, run = self.scanned()
         with mock.patch("anthropic.Anthropic", side_effect=AssertionError):
             preview = d.get(f"{self.url(repo, run)}/triage/preview")
-        self.assertEqual({key: preview[key] for key in ("eligible", "untriaged", "requests", "maxRequests", "decided", "isNewest", "commit", "model")}, {"eligible": 5, "untriaged": [], "requests": 1, "maxRequests": 20, "decided": 0, "isNewest": True, "commit": run["commit"], "model": "claude-opus-5-6"})
+        self.assertEqual({key: preview[key] for key in ("eligible", "untriaged", "requests", "maxRequests", "decided", "isNewest", "commit", "model")}, {"eligible": 5, "untriaged": [], "requests": 1, "maxRequests": 20, "decided": 0, "isNewest": True, "commit": run["commit"], "model": "claude-sonnet-5-6"})
         self.assertEqual([(item["kind"], item["count"]) for item in preview["notEligible"]], [("complexity", 1), ("secrets", 1)])
         self.assertEqual(preview["notEligible"][1]["why"], NEVER_SENT)
         self.assertEqual(preview["limits"], {"maxRequests": {"minimum": 1, "maximum": 60, "default": 20}})
@@ -233,7 +233,7 @@ class FailureTest(TriageTestCase):
                 raise PermissionError(13, "x", "C:/private")
             save(value)
 
-        with mock.patch.object(d.store, "save_run", refuse), mock.patch("opencant.ui.store.SAVE_DELAY", 0):
+        with mock.patch.object(d.store, "save_run", refuse), mock.patch("openaunt.ui.store.SAVE_DELAY", 0):
             job = self.triaged(d, repo, run)
         self.assertEqual(job["state"], "done")
         self.assertRegex(job["triage"]["errors"][0], r"could not be saved \(EACCES\)")
@@ -479,12 +479,12 @@ class EndpointTest(TriageTestCase):
         before = files()
         for target in [f"{url}/preview", f"{url}/{id}"]:
             self.assertEqual(d.raw("GET", target).status, 401)
-            response = d.raw("GET", target, {"X-OpenCAnt-Token": d.token})
+            response = d.raw("GET", target, {"X-OpenAunt-Token": d.token})
             self.assertEqual(response.status, 200)
             self.assert_safe(response)
         self.assertEqual(d.raw("POST", url, {"Content-Type": "application/json"}, "{}").status, 401)
-        self.assertEqual(d.raw("POST", url, {"X-OpenCAnt-Token": d.token, "Content-Type": "text/plain"}, "{}").status, 415)
-        self.assertEqual(d.raw("POST", url, {"X-OpenCAnt-Token": d.token}, "{}").status, 415)
+        self.assertEqual(d.raw("POST", url, {"X-OpenAunt-Token": d.token, "Content-Type": "text/plain"}, "{}").status, 415)
+        self.assertEqual(d.raw("POST", url, {"X-OpenAunt-Token": d.token}, "{}").status, 415)
         self.assertEqual((files(), len(self.model.bodies)), (before, 1))
         self.assertNotIn("triage", d.get("/runs?kind=review")["runs"][0])
 

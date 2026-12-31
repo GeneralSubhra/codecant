@@ -39,7 +39,7 @@ test('reads the SARIF of the tool, with the same places, severities and messages
   const without = ({ problems }) => problems.map(({ code, ...rest }) => rest);
   assert.deepEqual(without(parseSarif(fixture('scanners.sarif'))), without(parseReport(fixture('scanners.json'))));
   const { problems } = parseSarif(fixture('secrets.sarif'));
-  assert.deepEqual(problems.map((p) => [p.parts.join('/'), p.line, p.severity, p.code]), [['app/config.py', 2, 'error', 'opencant/security']]);
+  assert.deepEqual(problems.map((p) => [p.parts.join('/'), p.line, p.severity, p.code]), [['app/config.py', 2, 'error', 'openaunt/security']]);
   assert.match(problems[0].message, /ghp_…\(40\)/);
 });
 
@@ -91,7 +91,7 @@ test('refuses output that is not what the tool writes', () => {
 });
 
 test('finds the repository of a folder, and keeps to the files in the folder', (t) => {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'opencant-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'openaunt-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = path.join(root, 'app');
   fs.mkdirSync(path.join(root, '.git'));

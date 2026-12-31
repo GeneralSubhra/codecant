@@ -15,8 +15,8 @@ import unittest.mock
 
 from test_gitdiff import git, temp_repo, write
 
-from opencant.scanners import sast
-from opencant.scanners.sast import scan_sast, visible
+from openaunt.scanners import sast
+from openaunt.scanners.sast import scan_sast, visible
 
 MEGABYTE = 1024 * 1024
 FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -225,7 +225,7 @@ class ScanTest(unittest.TestCase):
         self.assertTrue(all("test or example code" in f["body"] for f in reduced))
 
     def test_the_ignore_marker(self):
-        result = self.scan({"a.py": "eval(a)  # opencant:ignore\neval(a)\n", "a.js": "eval(a) // opencant:ignore\neval(a)\n"})
+        result = self.scan({"a.py": "eval(a)  # openaunt:ignore\neval(a)\n", "a.js": "eval(a) // openaunt:ignore\neval(a)\n"})
         self.assertEqual([(f["file"], f["line"]) for f in result["findings"]], [("a.js", 2), ("a.py", 2)])
 
     def test_snippets_have_no_secrets(self):
@@ -595,7 +595,7 @@ class LimitTest(unittest.TestCase):
 
 class SyntaxTest(unittest.TestCase):
     def test_the_modules_are_valid_in_python_3_11(self):
-        for name in ("opencant/scanners/sast.py", "opencant/scanners/iac.py", "tests/test_scanner_sast.py", "tests/test_scanner_iac.py"):
+        for name in ("openaunt/scanners/sast.py", "openaunt/scanners/iac.py", "tests/test_scanner_sast.py", "tests/test_scanner_iac.py"):
             with open(os.path.join(FOLDER, name), encoding="utf-8") as f:
                 source = f.read()
             ast.parse(source, feature_version=(3, 11))
@@ -614,7 +614,7 @@ class SyntaxTest(unittest.TestCase):
 
 class CommandTest(unittest.TestCase):
     def run_command(self, *args):
-        return subprocess.run([sys.executable, "-m", "opencant.scanners", *args], env={**os.environ, "PYTHONPATH": FOLDER}, capture_output=True, encoding="utf-8")
+        return subprocess.run([sys.executable, "-m", "openaunt.scanners", *args], env={**os.environ, "PYTHONPATH": FOLDER}, capture_output=True, encoding="utf-8")
 
     def test_the_command_runs_the_chosen_scanners(self):
         root = temp_repo(self, {"a.py": "eval(a)\n", "Dockerfile": "FROM a:1\n", "b.py": "def", "requirements.txt": "a\n"})

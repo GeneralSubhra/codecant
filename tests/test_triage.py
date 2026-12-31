@@ -11,11 +11,11 @@ from unittest import mock
 import anthropic
 import httpx2
 
-from opencant import triage
-from opencant.review import FINDINGS, anthropic_stage
-from opencant.scanners.run import identified
-from opencant.scanners.sast import scan_sast
-from opencant.triage import ANSWER, BUDGET, FAILED, FIRST_INDEX, NO_ANSWER, NOT_SIGNED_IN, TRIAGE_SYSTEM, apply_verdicts, preview_triage, triage_findings
+from openaunt import triage
+from openaunt.review import FINDINGS, anthropic_stage
+from openaunt.scanners.run import identified
+from openaunt.scanners.sast import scan_sast
+from openaunt.triage import ANSWER, BUDGET, FAILED, FIRST_INDEX, NO_ANSWER, NOT_SIGNED_IN, TRIAGE_SYSTEM, apply_verdicts, preview_triage, triage_findings
 from test_gitdiff import temp_dir, temp_repo, write
 from test_review import REDACTED, SECRET, reply, text
 
@@ -301,7 +301,7 @@ class RequestTest(TriageTest):
         root = self.repo()
         result, [body] = self.run_with(answers(), [finding()], root)
         client, reviewed = fake_client(lambda body: reply([text({"findings": []})]))
-        anthropic_stage(model="claude-opus-5-6", effort="medium", root=root, client=client)("hi", FINDINGS)
+        anthropic_stage(model="claude-sonnet-5-6", effort="medium", root=root, client=client)("hi", FINDINGS)
         self.assertEqual(body.keys(), reviewed[0].keys() - {"tools"})
         self.assertNotIn("thread", body)
         self.assertEqual({k: body[k] for k in ("model", "max_tokens", "fallbacks")}, {k: reviewed[0][k] for k in ("model", "max_tokens", "fallbacks")})
@@ -373,7 +373,7 @@ class RequestTest(TriageTest):
         code = """
 import json, sys
 sys.path.insert(0, sys.argv[2])
-from opencant.triage import triage_findings
+from openaunt.triage import triage_findings
 from test_triage import answers, fake_client, finding
 
 client, requests = fake_client(answers())

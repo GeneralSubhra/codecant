@@ -1,4 +1,4 @@
-"""Write requirements.lock, from which action.yml installs what OpenCAnt needs: python action/lock.py
+"""Write requirements.lock, from which action.yml installs what OpenAunt needs: python action/lock.py
 
 Takes the newest versions that pyproject.toml allows. The hashes are those that pypi.org states for the wheels
 of a Linux runner. Needs Python 3.11 or newer with pip, on any system.
