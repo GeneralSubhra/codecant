@@ -546,8 +546,8 @@ If part of the review failed and there is also a finding at or above `--fail-on`
 
 What has not been verified, and what does not exist:
 
-- The tests have been run on Windows with Python 3.12. Linux, macOS and other Python versions, also 3.11, have not been verified.
-- The GitHub Action has not yet run on a GitHub runner, or on any Linux, in its Python form.
+- The tests run on Linux, macOS and Windows with Python 3.12, and on Linux with Python 3.11. Other versions of Python have not been verified. Apart from the tests, the dashboard has been used on Windows only.
+- The GitHub Action in its Python form has only run on small pull requests to this repository, on `ubuntu-24.04`. `ubuntu-latest` has a newer Python than it accepts.
 - The editor extension has not been run in a real editor.
 - No real domain discovery has been run.
 - Signing in to GitHub has been tested in the Python dashboard only with a stand-in for GitHub.
